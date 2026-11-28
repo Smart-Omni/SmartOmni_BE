@@ -18,15 +18,18 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Deterministic SQL aggregation for the "So sánh doanh thu" dashboard (GMT+7 / Asia/Ho_Chi_Minh).
@@ -35,9 +38,14 @@ import java.util.Map;
 public class SalesInsightsService {
 
     static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final Set<Integer> SUPPORTED_PERIOD_DAYS = Set.of(7, 30, 60, 90, 180, 365, 730, 1095);
     private static final DateTimeFormatter DAY_FMT = DateTimeFormatter.ofPattern("dd/MM");
+    private static final DateTimeFormatter MONTH_YEAR_FMT = DateTimeFormatter.ofPattern("MM/yy");
     private static final DateTimeFormatter DAY_NUM_FMT = DateTimeFormatter.ofPattern("dd");
+    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
+    private static final DateTimeFormatter DAY_TIME_FMT = DateTimeFormatter.ofPattern("dd/MM HH:mm");
     private static final DateTimeFormatter LABEL_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final DateTimeFormatter DATETIME_LABEL_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
 
     private final NamedParameterJdbcTemplate jdbc;
     private final Clock clock;
@@ -54,24 +62,54 @@ public class SalesInsightsService {
 
     @Transactional(readOnly = true)
     public SalesInsightsResponse getSalesInsights(Long tenantId, int periodDays) {
+        return getSalesInsights(tenantId, periodDays, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public SalesInsightsResponse getSalesInsights(Long tenantId, int periodDays, Instant from, Instant to) {
         if (tenantId == null || tenantId <= 0) {
             throw new BusinessException("tenantId is required", HttpStatus.BAD_REQUEST, "TENANT_REQUIRED");
         }
-        if (periodDays != 7 && periodDays != 30) {
-            throw new BusinessException("periodDays must be 7 or 30", HttpStatus.BAD_REQUEST, "INVALID_PERIOD");
-        }
 
         Instant now = clock.instant();
-        LocalDate endDateInclusive = now.atZone(VN_ZONE).toLocalDate();
-        LocalDate startDate = endDateInclusive.minusDays(periodDays - 1L);
-        LocalDate prevStartDate = startDate.minusDays(periodDays);
+        Instant startInstant;
+        Instant endExclusive;
+        Instant prevStartInstant;
+        List<BucketRange> buckets;
+        String periodLabel;
+        int effectivePeriodDays;
 
-        Instant startInstant = startDate.atStartOfDay(VN_ZONE).toInstant();
-        Instant endExclusive = endDateInclusive.plusDays(1L).atStartOfDay(VN_ZONE).toInstant();
-        Instant prevStartInstant = prevStartDate.atStartOfDay(VN_ZONE).toInstant();
+        if (from != null || to != null) {
+            if (from == null || to == null || !to.isAfter(from)) {
+                throw new BusinessException("Both from and to are required, and to must be after from",
+                        HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE");
+            }
+            Duration span = Duration.between(from, to);
+            startInstant = from;
+            endExclusive = to;
+            prevStartInstant = from.minus(span);
+            buckets = buildCustomBuckets(startInstant, endExclusive);
+            periodLabel = startInstant.atZone(VN_ZONE).format(DATETIME_LABEL_FMT)
+                    + " – " + endExclusive.atZone(VN_ZONE).format(DATETIME_LABEL_FMT);
+            effectivePeriodDays = (int) Math.max(1, (span.toHours() + 23) / 24);
+        } else {
+            if (!SUPPORTED_PERIOD_DAYS.contains(periodDays)) {
+                throw new BusinessException("Unsupported periodDays: " + periodDays, HttpStatus.BAD_REQUEST, "INVALID_PERIOD");
+            }
+            LocalDate endDateInclusive = now.atZone(VN_ZONE).toLocalDate();
+            LocalDate startDate = endDateInclusive.minusDays(periodDays - 1L);
+            LocalDate prevStartDate = startDate.minusDays(periodDays);
+
+            startInstant = startDate.atStartOfDay(VN_ZONE).toInstant();
+            endExclusive = endDateInclusive.plusDays(1L).atStartOfDay(VN_ZONE).toInstant();
+            prevStartInstant = prevStartDate.atStartOfDay(VN_ZONE).toInstant();
+            buckets = buildBuckets(startDate, periodDays);
+            periodLabel = startDate.format(LABEL_FMT) + " – " + endDateInclusive.format(LABEL_FMT);
+            effectivePeriodDays = periodDays;
+        }
 
         Map<String, String> connections = loadConnections(tenantId);
-        List<BucketRange> buckets = buildBuckets(startDate, periodDays);
+        OrderHistoryBounds bounds = loadOrderHistoryBounds(tenantId);
 
         ChannelSalesInsights shopee = buildChannel(tenantId, "shopee", connections, buckets, startInstant, endExclusive, prevStartInstant);
         ChannelSalesInsights tiktok = buildChannel(tenantId, "tiktok_shop", connections, buckets, startInstant, endExclusive, prevStartInstant);
@@ -80,17 +118,18 @@ public class SalesInsightsService {
         List<OrderRow> tiktokRows = loadOrders(tenantId, "tiktok_shop", startInstant, endExclusive);
         List<TrendPoint> chart = buildTrendChart(buckets, shopeeRows, tiktokRows);
 
-        String periodLabel = startDate.format(LABEL_FMT) + " – " + endDateInclusive.format(LABEL_FMT);
         BigDecimal totalSales = shopee.sales().add(tiktok.sales());
         long totalOrders = shopee.orders() + tiktok.orders();
         BigDecimal totalRefunds = shopee.refunds().add(tiktok.refunds());
 
         return new SalesInsightsResponse(
-                periodDays,
+                effectivePeriodDays,
                 periodLabel,
                 VN_ZONE.getId(),
                 "VND",
                 now,
+                bounds.earliest(),
+                bounds.latest(),
                 totalSales,
                 totalOrders,
                 totalRefunds,
@@ -148,7 +187,10 @@ public class SalesInsightsService {
         long unmappedUnits = 0;
         BigDecimal unmappedSales = BigDecimal.ZERO;
         for (TopProductItem p : allProducts) {
-            if (!p.mapped()) {
+            boolean identifiable = p.mapped()
+                    || !"UNMAPPED".equals(p.sku())
+                    || !"Sản phẩm chưa đối chiếu".equals(p.name());
+            if (!identifiable) {
                 unmappedUnits += p.units();
                 unmappedSales = unmappedSales.add(p.sales());
             } else if (top10.size() < 10) {
@@ -293,8 +335,8 @@ public class SalesInsightsService {
     private List<TopProductItem> loadTopProducts(Long tenantId, String platform, Instant start, Instant end) {
         String sql = """
                 SELECT oi.sku_id,
-                       COALESCE(ps.sku_code, oi.seller_sku, oi.external_sku_id, 'UNMAPPED') AS sku_code,
-                       COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), oi.product_name, 'Sản phẩm chưa đối chiếu') AS display_name,
+                       COALESCE(NULLIF(ps.sku_code, ''), NULLIF(oi.seller_sku, ''), NULLIF(oi.external_sku_id, ''), 'UNMAPPED') AS sku_code,
+                       COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), NULLIF(oi.product_name, ''), 'Sản phẩm chưa đối chiếu') AS display_name,
                        SUM(COALESCE(oi.quantity, 0)) AS units,
                        SUM(COALESCE(oi.merchandise_value, COALESCE(oi.unit_price, 0) * COALESCE(oi.quantity, 0))) AS sales
                 FROM order_items oi
@@ -306,8 +348,8 @@ public class SalesInsightsService {
                   AND LOWER(o.status::text) NOT IN ('cancelled', 'pending')
                   AND COALESCE(o.marketplace_created_at, o.created_at) >= :start
                   AND COALESCE(o.marketplace_created_at, o.created_at) < :end
-                GROUP BY oi.sku_id, COALESCE(ps.sku_code, oi.seller_sku, oi.external_sku_id, 'UNMAPPED'),
-                         COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), oi.product_name, 'Sản phẩm chưa đối chiếu')
+                GROUP BY oi.sku_id, COALESCE(NULLIF(ps.sku_code, ''), NULLIF(oi.seller_sku, ''), NULLIF(oi.external_sku_id, ''), 'UNMAPPED'),
+                         COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), NULLIF(oi.product_name, ''), 'Sản phẩm chưa đối chiếu')
                 ORDER BY sales DESC, units DESC
                 """;
         MapSqlParameterSource params = new MapSqlParameterSource()
@@ -340,7 +382,7 @@ public class SalesInsightsService {
                         day.plusDays(1).atStartOfDay(VN_ZONE).toInstant()
                 ));
             }
-        } else {
+        } else if (periodDays == 30) {
             for (int i = 0; i < 6; i++) {
                 LocalDate bStart = startDate.plusDays(i * 5L);
                 LocalDate bEnd = bStart.plusDays(4);
@@ -350,6 +392,35 @@ public class SalesInsightsService {
                         bEnd.plusDays(1).atStartOfDay(VN_ZONE).toInstant()
                 ));
             }
+        } else {
+            int bucketCount = 6;
+            DateTimeFormatter fmt = periodDays >= 365 ? MONTH_YEAR_FMT : DAY_FMT;
+            for (int i = 0; i < bucketCount; i++) {
+                long offsetStart = (long) i * periodDays / bucketCount;
+                long offsetEnd = (i == bucketCount - 1) ? periodDays - 1L : ((long) (i + 1) * periodDays / bucketCount) - 1L;
+                LocalDate bStart = startDate.plusDays(offsetStart);
+                LocalDate bEnd = startDate.plusDays(Math.max(offsetStart, offsetEnd));
+                buckets.add(new BucketRange(
+                        bStart.format(fmt) + "–" + bEnd.format(fmt),
+                        bStart.atStartOfDay(VN_ZONE).toInstant(),
+                        bEnd.plusDays(1).atStartOfDay(VN_ZONE).toInstant()
+                ));
+            }
+        }
+        return buckets;
+    }
+
+    private static List<BucketRange> buildCustomBuckets(Instant start, Instant end) {
+        long totalHours = Math.max(1, Duration.between(start, end).toHours());
+        int targetCount = totalHours <= 48 ? 8 : (totalHours <= 24 * 14 ? (int) Math.max(2, (totalHours + 23) / 24) : 8);
+        long totalMillis = Duration.between(start, end).toMillis();
+        DateTimeFormatter fmt = totalHours <= 24 ? TIME_FMT : (totalHours <= 72 ? DAY_TIME_FMT : DAY_FMT);
+        List<BucketRange> buckets = new ArrayList<>(targetCount);
+        for (int i = 0; i < targetCount; i++) {
+            Instant bStart = start.plus(totalMillis * i / targetCount, ChronoUnit.MILLIS);
+            Instant bEnd = (i == targetCount - 1) ? end : start.plus(totalMillis * (i + 1L) / targetCount, ChronoUnit.MILLIS);
+            String label = bStart.atZone(VN_ZONE).format(fmt);
+            buckets.add(new BucketRange(label, bStart, bEnd));
         }
         return buckets;
     }
@@ -388,6 +459,28 @@ public class SalesInsightsService {
         return v == null ? BigDecimal.ZERO : v;
     }
 
+    private OrderHistoryBounds loadOrderHistoryBounds(Long tenantId) {
+        String sql = """
+                SELECT MIN(COALESCE(marketplace_created_at, created_at)) AS earliest_at,
+                       MAX(COALESCE(marketplace_created_at, created_at)) AS latest_at
+                FROM orders
+                WHERE tenant_id = :tenantId
+                """;
+        List<OrderHistoryBounds> rows = jdbc.query(
+                sql,
+                new MapSqlParameterSource("tenantId", tenantId),
+                (rs, rowNum) -> {
+                    Timestamp minTs = rs.getTimestamp("earliest_at");
+                    Timestamp maxTs = rs.getTimestamp("latest_at");
+                    return new OrderHistoryBounds(
+                            minTs != null ? minTs.toInstant() : null,
+                            maxTs != null ? maxTs.toInstant() : null
+                    );
+                });
+        return rows.isEmpty() ? new OrderHistoryBounds(null, null) : rows.get(0);
+    }
+
+    private record OrderHistoryBounds(Instant earliest, Instant latest) {}
     private record OrderRow(String status, BigDecimal merchandiseValue, Instant createdAt) {}
     private record BucketRange(String label, Instant start, Instant end) {}
 }

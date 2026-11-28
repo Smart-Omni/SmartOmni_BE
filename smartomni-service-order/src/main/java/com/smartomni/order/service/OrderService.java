@@ -258,6 +258,12 @@ public class OrderService {
         if (payload.getBuyerPaidShippingFee() != null) order.setBuyerPaidShippingFee(payload.getBuyerPaidShippingFee());
         if (payload.getShippingFeeSellerDiscount() != null) order.setShippingFeeSellerDiscount(payload.getShippingFeeSellerDiscount());
         if (payload.getTaxAmount() != null) order.setTaxAmount(payload.getTaxAmount());
+        Instant slaDeadline = OrderStatusFlow.platformInstant(payload.getSlaDeadlineEpochSec());
+        if (slaDeadline != null) order.setSlaDeadline(slaDeadline);
+        Instant collectionDue = OrderStatusFlow.platformInstant(payload.getPlatformCollectionDueTime());
+        if (collectionDue != null) order.setPlatformCollectionDueAt(collectionDue);
+        if (payload.getCancelBy() != null && !payload.getCancelBy().isBlank()) order.setCancelBy(payload.getCancelBy());
+        if (payload.getCancelReason() != null && !payload.getCancelReason().isBlank()) order.setCancelReason(payload.getCancelReason());
     }
 
     /**

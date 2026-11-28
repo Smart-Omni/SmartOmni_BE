@@ -11,6 +11,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.time.Instant;
+
 /**
  * Deterministic multi-channel sales & deductions comparison endpoint for "So sánh doanh thu".
  */
@@ -24,7 +26,9 @@ public class SalesInsightsController {
 
     @GetMapping("/sales")
     public ApiResponse<SalesInsightsResponse> getSalesInsights(
-            @RequestParam(defaultValue = "7") int periodDays) {
-        return ApiResponse.success(salesInsightsService.getSalesInsights(TenantContext.getTenantId(), periodDays));
+            @RequestParam(defaultValue = "7") int periodDays,
+            @RequestParam(required = false) Instant from,
+            @RequestParam(required = false) Instant to) {
+        return ApiResponse.success(salesInsightsService.getSalesInsights(TenantContext.getTenantId(), periodDays, from, to));
     }
 }

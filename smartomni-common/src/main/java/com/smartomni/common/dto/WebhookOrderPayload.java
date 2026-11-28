@@ -111,6 +111,22 @@ public class WebhookOrderPayload {
     @JsonProperty("platform_cancel_time")
     private Long platformCancelTime;
 
+    /** Platform shipment SLA deadline (epoch seconds): Shopee {@code ship_by_date} or TikTok {@code rts_sla_time}. */
+    @JsonProperty("sla_deadline_epoch_sec")
+    private Long slaDeadlineEpochSec;
+
+    /** TikTok {@code collection_due_time} / {@code tts_sla_time} (epoch seconds). */
+    @JsonProperty("platform_collection_due_time")
+    private Long platformCollectionDueTime;
+
+    /** Cancellation initiator ({@code BUYER}, {@code SELLER}, {@code SYSTEM}, {@code OPS}). */
+    @JsonProperty("cancel_by")
+    private String cancelBy;
+
+    /** Platform cancellation reason code or text. */
+    @JsonProperty("cancel_reason")
+    private String cancelReason;
+
     /** Tracking number of the shipment, when the producer already knows it (TikTok polling); null otherwise. */
     @JsonProperty("tracking_number")
     private String trackingNumber;

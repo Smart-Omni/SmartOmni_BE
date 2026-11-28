@@ -53,6 +53,15 @@ public class Order extends BaseTenantEntity {
     @Column(name = "platform_cancelled_at")
     private Instant platformCancelledAt;
 
+    @Column(name = "platform_collection_due_at")
+    private Instant platformCollectionDueAt;
+
+    @Column(name = "cancel_by", length = 32)
+    private String cancelBy;
+
+    @Column(name = "cancel_reason", length = 255)
+    private String cancelReason;
+
     @Column(name = "shipping_method")
     private String shippingMethod;
 

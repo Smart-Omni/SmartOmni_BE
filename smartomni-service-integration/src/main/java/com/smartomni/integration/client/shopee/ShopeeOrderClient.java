@@ -136,7 +136,8 @@ public class ShopeeOrderClient {
 
         Map<String, String> query = new LinkedHashMap<>();
         query.put("order_sn_list", String.join(",", orderSnList));
-        query.put("response_optional_fields", "buyer_user_id,buyer_username,recipient_address,item_list,ship_by_date,package_list");
+        query.put("response_optional_fields",
+                "buyer_user_id,buyer_username,recipient_address,item_list,ship_by_date,package_list,cancel_by,cancel_reason,buyer_cancel_reason,pickup_done_time");
 
         JsonNode data = executor.call(connectionId, "GET", "/api/v2/order/get_order_detail", query, null);
         List<ShopeeOrderDetail> result = new ArrayList<>();
