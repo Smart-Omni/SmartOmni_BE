@@ -184,7 +184,10 @@ public class SalesInsightsService {
         long unmappedUnits = 0;
         BigDecimal unmappedSales = BigDecimal.ZERO;
         for (TopProductItem p : allProducts) {
-            if (!p.mapped()) {
+            boolean identifiable = p.mapped()
+                    || !"UNMAPPED".equals(p.sku())
+                    || !"Sản phẩm chưa đối chiếu".equals(p.name());
+            if (!identifiable) {
                 unmappedUnits += p.units();
                 unmappedSales = unmappedSales.add(p.sales());
             } else if (top10.size() < 10) {
@@ -329,8 +332,8 @@ public class SalesInsightsService {
     private List<TopProductItem> loadTopProducts(Long tenantId, String platform, Instant start, Instant end) {
         String sql = """
                 SELECT oi.sku_id,
-                       COALESCE(ps.sku_code, oi.seller_sku, oi.external_sku_id, 'UNMAPPED') AS sku_code,
-                       COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), oi.product_name, 'Sản phẩm chưa đối chiếu') AS display_name,
+                       COALESCE(NULLIF(ps.sku_code, ''), NULLIF(oi.seller_sku, ''), NULLIF(oi.external_sku_id, ''), 'UNMAPPED') AS sku_code,
+                       COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), NULLIF(oi.product_name, ''), 'Sản phẩm chưa đối chiếu') AS display_name,
                        SUM(COALESCE(oi.quantity, 0)) AS units,
                        SUM(COALESCE(oi.merchandise_value, COALESCE(oi.unit_price, 0) * COALESCE(oi.quantity, 0))) AS sales
                 FROM order_items oi
@@ -342,8 +345,8 @@ public class SalesInsightsService {
                   AND LOWER(o.status::text) NOT IN ('cancelled', 'pending')
                   AND COALESCE(o.marketplace_created_at, o.created_at) >= :start
                   AND COALESCE(o.marketplace_created_at, o.created_at) < :end
-                GROUP BY oi.sku_id, COALESCE(ps.sku_code, oi.seller_sku, oi.external_sku_id, 'UNMAPPED'),
-                         COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), oi.product_name, 'Sản phẩm chưa đối chiếu')
+                GROUP BY oi.sku_id, COALESCE(NULLIF(ps.sku_code, ''), NULLIF(oi.seller_sku, ''), NULLIF(oi.external_sku_id, ''), 'UNMAPPED'),
+                         COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), NULLIF(oi.product_name, ''), 'Sản phẩm chưa đối chiếu')
                 ORDER BY sales DESC, units DESC
                 """;
         MapSqlParameterSource params = new MapSqlParameterSource()
