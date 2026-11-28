@@ -77,4 +77,27 @@ class SalesInsightsServiceTest {
         assertEquals("26/11/2026 07:00 – 28/11/2026 07:00", res.periodLabel());
         assertEquals(8, res.chart().size());
     }
+
+    @Test
+    void computesExtendedPresetPeriodDaysSuchAs365And1095() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        Clock fixed = Clock.fixed(Instant.parse("2026-11-28T03:00:00Z"), Clock.systemUTC().getZone());
+        SalesInsightsService service = new SalesInsightsService(jdbc, fixed);
+
+        doNothing().when(jdbc).query(anyString(), any(SqlParameterSource.class), any(RowCallbackHandler.class));
+        when(jdbc.query(anyString(), any(SqlParameterSource.class), any(RowMapper.class))).thenReturn(List.of());
+        when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), eq(BigDecimal.class))).thenReturn(BigDecimal.ZERO);
+        when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), any(RowMapper.class)))
+                .thenReturn(new SalesInsightsResponse.DeductionsBreakdown(
+                        null, null, BigDecimal.ZERO, null, null, BigDecimal.ZERO, BigDecimal.ZERO, true, 0L));
+
+        SalesInsightsResponse res365 = service.getSalesInsights(1L, 365);
+        assertEquals(365, res365.periodDays());
+        assertEquals("29/11/2025 – 28/11/2026", res365.periodLabel());
+        assertEquals(6, res365.chart().size());
+
+        SalesInsightsResponse res3y = service.getSalesInsights(1L, 1095);
+        assertEquals(1095, res3y.periodDays());
+        assertEquals(6, res3y.chart().size());
+    }
 }

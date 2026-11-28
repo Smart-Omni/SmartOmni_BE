@@ -29,6 +29,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Deterministic SQL aggregation for the "So sánh doanh thu" dashboard (GMT+7 / Asia/Ho_Chi_Minh).
@@ -37,7 +38,9 @@ import java.util.Map;
 public class SalesInsightsService {
 
     static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final Set<Integer> SUPPORTED_PERIOD_DAYS = Set.of(7, 30, 60, 90, 180, 365, 730, 1095);
     private static final DateTimeFormatter DAY_FMT = DateTimeFormatter.ofPattern("dd/MM");
+    private static final DateTimeFormatter MONTH_YEAR_FMT = DateTimeFormatter.ofPattern("MM/yy");
     private static final DateTimeFormatter DAY_NUM_FMT = DateTimeFormatter.ofPattern("dd");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
     private static final DateTimeFormatter DAY_TIME_FMT = DateTimeFormatter.ofPattern("dd/MM HH:mm");
@@ -90,8 +93,8 @@ public class SalesInsightsService {
                     + " – " + endExclusive.atZone(VN_ZONE).format(DATETIME_LABEL_FMT);
             effectivePeriodDays = (int) Math.max(1, (span.toHours() + 23) / 24);
         } else {
-            if (periodDays != 7 && periodDays != 30) {
-                throw new BusinessException("periodDays must be 7 or 30", HttpStatus.BAD_REQUEST, "INVALID_PERIOD");
+            if (!SUPPORTED_PERIOD_DAYS.contains(periodDays)) {
+                throw new BusinessException("Unsupported periodDays: " + periodDays, HttpStatus.BAD_REQUEST, "INVALID_PERIOD");
             }
             LocalDate endDateInclusive = now.atZone(VN_ZONE).toLocalDate();
             LocalDate startDate = endDateInclusive.minusDays(periodDays - 1L);
@@ -379,12 +382,26 @@ public class SalesInsightsService {
                         day.plusDays(1).atStartOfDay(VN_ZONE).toInstant()
                 ));
             }
-        } else {
+        } else if (periodDays == 30) {
             for (int i = 0; i < 6; i++) {
                 LocalDate bStart = startDate.plusDays(i * 5L);
                 LocalDate bEnd = bStart.plusDays(4);
                 buckets.add(new BucketRange(
                         bStart.format(DAY_FMT) + "–" + bEnd.format(DAY_FMT),
+                        bStart.atStartOfDay(VN_ZONE).toInstant(),
+                        bEnd.plusDays(1).atStartOfDay(VN_ZONE).toInstant()
+                ));
+            }
+        } else {
+            int bucketCount = 6;
+            DateTimeFormatter fmt = periodDays >= 365 ? MONTH_YEAR_FMT : DAY_FMT;
+            for (int i = 0; i < bucketCount; i++) {
+                long offsetStart = (long) i * periodDays / bucketCount;
+                long offsetEnd = (i == bucketCount - 1) ? periodDays - 1L : ((long) (i + 1) * periodDays / bucketCount) - 1L;
+                LocalDate bStart = startDate.plusDays(offsetStart);
+                LocalDate bEnd = startDate.plusDays(Math.max(offsetStart, offsetEnd));
+                buckets.add(new BucketRange(
+                        bStart.format(fmt) + "–" + bEnd.format(fmt),
                         bStart.atStartOfDay(VN_ZONE).toInstant(),
                         bEnd.plusDays(1).atStartOfDay(VN_ZONE).toInstant()
                 ));
