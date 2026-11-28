@@ -106,9 +106,29 @@ public class ShopeeOrderMapper {
                 .merchandiseValue(orderMerchandiseValue)
                 .createTime(order.createTime())
                 .platformUpdateTime(order.updateTime())
+                .slaDeadlineEpochSec(order.shipByDate())
+                .cancelBy(normalizeCancelBy(order.cancelBy()))
+                .cancelReason(firstNonBlank(order.cancelReason(), order.buyerCancelReason()))
                 .reconciliationReason(unmappedSku ? RECONCILIATION_SKU_UNMAPPED : null)
                 .items(itemPayloads)
                 .build();
+    }
+
+    private static String normalizeCancelBy(String cancelBy) {
+        if (cancelBy == null || cancelBy.isBlank()) {
+            return null;
+        }
+        return cancelBy.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private static String firstNonBlank(String primary, String fallback) {
+        if (primary != null && !primary.isBlank()) {
+            return primary.trim();
+        }
+        if (fallback != null && !fallback.isBlank()) {
+            return fallback.trim();
+        }
+        return null;
     }
 
     private Long resolveSkuId(Long connectionId, OrderItemDetail item) {
