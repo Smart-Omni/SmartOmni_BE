@@ -43,7 +43,6 @@ public class SalesInsightsService {
     private static final DateTimeFormatter DAY_TIME_FMT = DateTimeFormatter.ofPattern("dd/MM HH:mm");
     private static final DateTimeFormatter LABEL_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
     private static final DateTimeFormatter DATETIME_LABEL_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
-    private static final long MAX_CUSTOM_DAYS = 366;
 
     private final NamedParameterJdbcTemplate jdbc;
     private final Clock clock;
@@ -83,10 +82,6 @@ public class SalesInsightsService {
                         HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE");
             }
             Duration span = Duration.between(from, to);
-            if (span.toDays() > MAX_CUSTOM_DAYS) {
-                throw new BusinessException("Date range cannot exceed " + MAX_CUSTOM_DAYS + " days",
-                        HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE");
-            }
             startInstant = from;
             endExclusive = to;
             prevStartInstant = from.minus(span);
@@ -111,6 +106,7 @@ public class SalesInsightsService {
         }
 
         Map<String, String> connections = loadConnections(tenantId);
+        OrderHistoryBounds bounds = loadOrderHistoryBounds(tenantId);
 
         ChannelSalesInsights shopee = buildChannel(tenantId, "shopee", connections, buckets, startInstant, endExclusive, prevStartInstant);
         ChannelSalesInsights tiktok = buildChannel(tenantId, "tiktok_shop", connections, buckets, startInstant, endExclusive, prevStartInstant);
@@ -129,6 +125,8 @@ public class SalesInsightsService {
                 VN_ZONE.getId(),
                 "VND",
                 now,
+                bounds.earliest(),
+                bounds.latest(),
                 totalSales,
                 totalOrders,
                 totalRefunds,
@@ -441,6 +439,28 @@ public class SalesInsightsService {
         return v == null ? BigDecimal.ZERO : v;
     }
 
+    private OrderHistoryBounds loadOrderHistoryBounds(Long tenantId) {
+        String sql = """
+                SELECT MIN(COALESCE(marketplace_created_at, created_at)) AS earliest_at,
+                       MAX(COALESCE(marketplace_created_at, created_at)) AS latest_at
+                FROM orders
+                WHERE tenant_id = :tenantId
+                """;
+        List<OrderHistoryBounds> rows = jdbc.query(
+                sql,
+                new MapSqlParameterSource("tenantId", tenantId),
+                (rs, rowNum) -> {
+                    Timestamp minTs = rs.getTimestamp("earliest_at");
+                    Timestamp maxTs = rs.getTimestamp("latest_at");
+                    return new OrderHistoryBounds(
+                            minTs != null ? minTs.toInstant() : null,
+                            maxTs != null ? maxTs.toInstant() : null
+                    );
+                });
+        return rows.isEmpty() ? new OrderHistoryBounds(null, null) : rows.get(0);
+    }
+
+    private record OrderHistoryBounds(Instant earliest, Instant latest) {}
     private record OrderRow(String status, BigDecimal merchandiseValue, Instant createdAt) {}
     private record BucketRange(String label, Instant start, Instant end) {}
 }

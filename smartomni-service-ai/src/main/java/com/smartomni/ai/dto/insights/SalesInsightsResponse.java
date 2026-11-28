@@ -13,6 +13,8 @@ public record SalesInsightsResponse(
         String timezone,
         String currency,
         Instant generatedAt,
+        Instant earliestOrderAt,
+        Instant latestOrderAt,
         BigDecimal totalSales,
         long totalOrders,
         BigDecimal totalRefunds,
