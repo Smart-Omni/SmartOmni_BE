@@ -18,10 +18,12 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,7 +39,11 @@ public class SalesInsightsService {
     static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final DateTimeFormatter DAY_FMT = DateTimeFormatter.ofPattern("dd/MM");
     private static final DateTimeFormatter DAY_NUM_FMT = DateTimeFormatter.ofPattern("dd");
+    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
+    private static final DateTimeFormatter DAY_TIME_FMT = DateTimeFormatter.ofPattern("dd/MM HH:mm");
     private static final DateTimeFormatter LABEL_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final DateTimeFormatter DATETIME_LABEL_FMT = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+    private static final long MAX_CUSTOM_DAYS = 366;
 
     private final NamedParameterJdbcTemplate jdbc;
     private final Clock clock;
@@ -54,24 +60,57 @@ public class SalesInsightsService {
 
     @Transactional(readOnly = true)
     public SalesInsightsResponse getSalesInsights(Long tenantId, int periodDays) {
+        return getSalesInsights(tenantId, periodDays, null, null);
+    }
+
+    @Transactional(readOnly = true)
+    public SalesInsightsResponse getSalesInsights(Long tenantId, int periodDays, Instant from, Instant to) {
         if (tenantId == null || tenantId <= 0) {
             throw new BusinessException("tenantId is required", HttpStatus.BAD_REQUEST, "TENANT_REQUIRED");
         }
-        if (periodDays != 7 && periodDays != 30) {
-            throw new BusinessException("periodDays must be 7 or 30", HttpStatus.BAD_REQUEST, "INVALID_PERIOD");
-        }
 
         Instant now = clock.instant();
-        LocalDate endDateInclusive = now.atZone(VN_ZONE).toLocalDate();
-        LocalDate startDate = endDateInclusive.minusDays(periodDays - 1L);
-        LocalDate prevStartDate = startDate.minusDays(periodDays);
+        Instant startInstant;
+        Instant endExclusive;
+        Instant prevStartInstant;
+        List<BucketRange> buckets;
+        String periodLabel;
+        int effectivePeriodDays;
 
-        Instant startInstant = startDate.atStartOfDay(VN_ZONE).toInstant();
-        Instant endExclusive = endDateInclusive.plusDays(1L).atStartOfDay(VN_ZONE).toInstant();
-        Instant prevStartInstant = prevStartDate.atStartOfDay(VN_ZONE).toInstant();
+        if (from != null || to != null) {
+            if (from == null || to == null || !to.isAfter(from)) {
+                throw new BusinessException("Both from and to are required, and to must be after from",
+                        HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE");
+            }
+            Duration span = Duration.between(from, to);
+            if (span.toDays() > MAX_CUSTOM_DAYS) {
+                throw new BusinessException("Date range cannot exceed " + MAX_CUSTOM_DAYS + " days",
+                        HttpStatus.BAD_REQUEST, "INVALID_DATE_RANGE");
+            }
+            startInstant = from;
+            endExclusive = to;
+            prevStartInstant = from.minus(span);
+            buckets = buildCustomBuckets(startInstant, endExclusive);
+            periodLabel = startInstant.atZone(VN_ZONE).format(DATETIME_LABEL_FMT)
+                    + " – " + endExclusive.atZone(VN_ZONE).format(DATETIME_LABEL_FMT);
+            effectivePeriodDays = (int) Math.max(1, (span.toHours() + 23) / 24);
+        } else {
+            if (periodDays != 7 && periodDays != 30) {
+                throw new BusinessException("periodDays must be 7 or 30", HttpStatus.BAD_REQUEST, "INVALID_PERIOD");
+            }
+            LocalDate endDateInclusive = now.atZone(VN_ZONE).toLocalDate();
+            LocalDate startDate = endDateInclusive.minusDays(periodDays - 1L);
+            LocalDate prevStartDate = startDate.minusDays(periodDays);
+
+            startInstant = startDate.atStartOfDay(VN_ZONE).toInstant();
+            endExclusive = endDateInclusive.plusDays(1L).atStartOfDay(VN_ZONE).toInstant();
+            prevStartInstant = prevStartDate.atStartOfDay(VN_ZONE).toInstant();
+            buckets = buildBuckets(startDate, periodDays);
+            periodLabel = startDate.format(LABEL_FMT) + " – " + endDateInclusive.format(LABEL_FMT);
+            effectivePeriodDays = periodDays;
+        }
 
         Map<String, String> connections = loadConnections(tenantId);
-        List<BucketRange> buckets = buildBuckets(startDate, periodDays);
 
         ChannelSalesInsights shopee = buildChannel(tenantId, "shopee", connections, buckets, startInstant, endExclusive, prevStartInstant);
         ChannelSalesInsights tiktok = buildChannel(tenantId, "tiktok_shop", connections, buckets, startInstant, endExclusive, prevStartInstant);
@@ -80,13 +119,12 @@ public class SalesInsightsService {
         List<OrderRow> tiktokRows = loadOrders(tenantId, "tiktok_shop", startInstant, endExclusive);
         List<TrendPoint> chart = buildTrendChart(buckets, shopeeRows, tiktokRows);
 
-        String periodLabel = startDate.format(LABEL_FMT) + " – " + endDateInclusive.format(LABEL_FMT);
         BigDecimal totalSales = shopee.sales().add(tiktok.sales());
         long totalOrders = shopee.orders() + tiktok.orders();
         BigDecimal totalRefunds = shopee.refunds().add(tiktok.refunds());
 
         return new SalesInsightsResponse(
-                periodDays,
+                effectivePeriodDays,
                 periodLabel,
                 VN_ZONE.getId(),
                 "VND",
@@ -350,6 +388,21 @@ public class SalesInsightsService {
                         bEnd.plusDays(1).atStartOfDay(VN_ZONE).toInstant()
                 ));
             }
+        }
+        return buckets;
+    }
+
+    private static List<BucketRange> buildCustomBuckets(Instant start, Instant end) {
+        long totalHours = Math.max(1, Duration.between(start, end).toHours());
+        int targetCount = totalHours <= 48 ? 8 : (totalHours <= 24 * 14 ? (int) Math.max(2, (totalHours + 23) / 24) : 8);
+        long totalMillis = Duration.between(start, end).toMillis();
+        DateTimeFormatter fmt = totalHours <= 24 ? TIME_FMT : (totalHours <= 72 ? DAY_TIME_FMT : DAY_FMT);
+        List<BucketRange> buckets = new ArrayList<>(targetCount);
+        for (int i = 0; i < targetCount; i++) {
+            Instant bStart = start.plus(totalMillis * i / targetCount, ChronoUnit.MILLIS);
+            Instant bEnd = (i == targetCount - 1) ? end : start.plus(totalMillis * (i + 1L) / targetCount, ChronoUnit.MILLIS);
+            String label = bStart.atZone(VN_ZONE).format(fmt);
+            buckets.add(new BucketRange(label, bStart, bEnd));
         }
         return buckets;
     }
