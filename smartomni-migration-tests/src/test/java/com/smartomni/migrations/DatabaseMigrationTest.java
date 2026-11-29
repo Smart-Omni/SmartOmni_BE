@@ -171,22 +171,24 @@ class DatabaseMigrationTest {
             for (var future : futures) {
                 applied += future.get(60, java.util.concurrent.TimeUnit.SECONDS);
             }
-            assertEquals(33, applied);
+            assertEquals(34, applied);
         } finally {
             start.countDown();
             executor.shutdownNow();
         }
         assertEquals(0, flyway(url).migrate().migrationsExecuted);
         try (Connection admin = connect(url, "postgres")) {
-            assertEquals(56, count(admin,
+            assertEquals(61, count(admin,
                     "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename <> 'flyway_schema_history'"));
-            assertEquals(56, count(admin,
+            assertEquals(61, count(admin,
                     "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
             assertEquals(24, count(admin,
                     "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace AND typtype='e'"));
             assertTrue(count(admin,
                     "SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'") > 50);
-            assertEquals(33, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(34, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(5, count(admin,
+                    "SELECT count(*) FROM pg_class WHERE relname IN ('sales_calendar_decisions','ai_planning_configs','ai_advisor_snapshots','ai_conversations','ai_messages') AND relrowsecurity AND relforcerowsecurity"));
             assertEquals(1, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name='token_version' AND is_nullable='NO'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM pg_class WHERE relname='tiktok_sync_checkpoints' AND relrowsecurity AND relforcerowsecurity"));
             assertEquals(2, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name IN ('platform_updated_at','reconciliation_reason')"));
@@ -554,13 +556,13 @@ class DatabaseMigrationTest {
             invitationsBefore = count(admin, "SELECT count(*) FROM staff_invitations");
         }
 
-        assertEquals(13, flyway(url).migrate().migrationsExecuted);
+        assertEquals(14, flyway(url).migrate().migrationsExecuted);
 
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(usersBefore, count(admin, "SELECT count(*) FROM users"));
             assertEquals(historyBefore, count(admin, "SELECT count(*) FROM order_status_history"));
             assertEquals(invitationsBefore, count(admin, "SELECT count(*) FROM staff_invitations"));
-            assertEquals(33, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(34, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@a.test'"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@b.test'"));
             assertEquals(3, count(admin, "SELECT count(*) FROM users WHERE role='manager'"));
@@ -586,7 +588,7 @@ class DatabaseMigrationTest {
             assertThrows(Exception.class, () -> execute(admin,
                     "INSERT INTO staff_invitations(tenant_id,invited_email,role,invited_by,expires_at) "
                             + "VALUES (1,'x@a.test','STAFF',2,now()+interval '1 day')"));
-            assertEquals(56, count(admin, "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace "
+            assertEquals(61, count(admin, "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace "
                     + "AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
             execute(admin, Files.readString(Path.of("..", "scripts", "db", "verify-schema.sql")));
         }
@@ -642,7 +644,7 @@ class DatabaseMigrationTest {
         assertThrows(FlywayException.class, invalid::migrate);
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(0, count(admin, "SELECT count(*) FROM pg_tables WHERE tablename='should_rollback'"));
-            assertEquals(33, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(34, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
         }
     }
 
@@ -666,7 +668,7 @@ class DatabaseMigrationTest {
         Flyway baseline = Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
                 .defaultSchema("public").baselineVersion("5").load();
         baseline.baseline();
-        assertEquals(28, flyway(url).migrate().migrationsExecuted);
+        assertEquals(29, flyway(url).migrate().migrationsExecuted);
         try (var context = boot(url)) {
             assertNotNull(context.getBean(EntityManagerFactory.class));
         }
@@ -866,6 +868,36 @@ class DatabaseMigrationTest {
             assertEquals("invite-shop", accepted.getUserInfo().getSubdomain());
             assertEquals("MANAGER", accepted.getUserInfo().getRole());
             assertEquals(tenantId, jwt.getTenantId(accepted.getAccessToken()));
+        }
+    }
+
+    @Test
+    void v34SalesCalendarAndAiAdvisorTablesEnforceTenantRlsIsolation() throws Exception {
+        String url = newDatabase();
+        flyway(url).migrate();
+        try (Connection admin = connect(url, "postgres")) {
+            execute(admin, "INSERT INTO tenants(name,subdomain) VALUES ('Shop A','shop-a'),('Shop B','shop-b')");
+            execute(admin, "INSERT INTO sales_calendar_decisions(tenant_id,template_key,event_year,event_name,platform,start_date,end_date,decision) VALUES "
+                    + "(1,'2026-double-12',2026,'Ngày đôi 12.12','BOTH','2026-12-12','2026-12-12','JOIN'),"
+                    + "(2,'2026-double-12',2026,'Ngày đôi 12.12','BOTH','2026-12-12','2026-12-12','SKIP')");
+            execute(admin, "INSERT INTO ai_planning_configs(tenant_id,lead_time_days,safety_stock_days,moq) VALUES (1,5,2,6),(2,10,4,12)");
+            execute(admin, "INSERT INTO ai_advisor_snapshots(tenant_id,period_days) VALUES (1,7),(2,30)");
+            execute(admin, "INSERT INTO ai_conversations(tenant_id,user_id,title) VALUES (1,10,'Chat A'),(2,20,'Chat B')");
+            execute(admin, "INSERT INTO ai_messages(tenant_id,conversation_id,role,content) VALUES (1,1,'user','Hi A'),(2,2,'user','Hi B')");
+        }
+        try (Connection app = connect(url, "smartomni_app")) {
+            app.setAutoCommit(false);
+            RlsSession.set(app, "app.tenant_id", "1");
+            RlsSession.set(app, "app.user_role", "tenant_admin");
+            assertEquals(1, count(app, "SELECT count(*) FROM sales_calendar_decisions"));
+            assertEquals("JOIN", string(app, "SELECT decision FROM sales_calendar_decisions"));
+            assertEquals(1, count(app, "SELECT count(*) FROM ai_planning_configs"));
+            assertEquals(1, count(app, "SELECT count(*) FROM ai_advisor_snapshots"));
+            assertEquals(1, count(app, "SELECT count(*) FROM ai_conversations"));
+            assertEquals(1, count(app, "SELECT count(*) FROM ai_messages"));
+            assertThrows(Exception.class, () -> execute(app,
+                    "INSERT INTO ai_conversations(tenant_id,user_id,title) VALUES (2,10,'Cross tenant')"));
+            app.rollback();
         }
     }
 }
