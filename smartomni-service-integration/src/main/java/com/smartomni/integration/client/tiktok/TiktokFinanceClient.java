@@ -28,6 +28,7 @@ public class TiktokFinanceClient {
     public static final String SOURCE_STATEMENT_TRANSACTIONS = "STATEMENT_TRANSACTIONS";
     static final String PRICE_DETAIL_PATH = "/order/202407/orders/%s/price_detail";
     static final String ORDER_STATEMENT_TRANSACTIONS_PATH = "/finance/202501/orders/%s/statement_transactions";
+    static final String STATEMENT_TRANSACTIONS_PATH = "/finance/202501/statements/%s/statement_transactions";
     static final String STATEMENTS_PATH = "/finance/202309/statements";
     static final String UNSETTLED_PATH = "/finance/202507/orders/unsettled";
 
@@ -177,6 +178,9 @@ public class TiktokFinanceClient {
             BigDecimal platformCommissionAmount,
             BigDecimal serviceFeeAmount,
             BigDecimal transactionFeeAmount,
+            BigDecimal orderProcessingFeeAmount,
+            BigDecimal vatAmount,
+            BigDecimal pitAmount,
             BigDecimal taxAmount,
             BigDecimal customerShippingFeeAmount,
             BigDecimal actualShippingFeeAmount,
@@ -187,6 +191,7 @@ public class TiktokFinanceClient {
 
     public record StatementSummary(
             String id,
+            String paymentId,
             Long statementTime,
             String paymentStatus,
             String currency,
@@ -204,6 +209,12 @@ public class TiktokFinanceClient {
             int totalCount
     ) {}
 
+    public record StatementTransactionsPage(
+            List<OrderStatementTransaction> transactions,
+            String nextPageToken,
+            int totalCount
+    ) {}
+
     /** Reads per-order statement transaction breakdown (GET /finance/202501/orders/{order_id}/statement_transactions). */
     public OrderStatementTransaction getOrderStatementTransaction(Long connectionId, String orderId) {
         if (orderId == null || !orderId.trim().matches("[A-Za-z0-9_-]{1,64}")) {
@@ -214,6 +225,34 @@ public class TiktokFinanceClient {
         JsonNode txns = data.path("statement_transactions");
         JsonNode txn = txns.isArray() && !txns.isEmpty() ? txns.get(0) : data;
         return parseStatementTransaction(id, txn);
+    }
+
+    /** Reads transactions belonging to one statement (GET /finance/202501/statements/{statement_id}/statement_transactions). */
+    public StatementTransactionsPage getStatementTransactions(Long connectionId, String statementId,
+                                                              int pageSize, String pageToken) {
+        if (statementId == null || !statementId.trim().matches("[A-Za-z0-9_-]{1,64}")) {
+            throw new BusinessException("Invalid TikTok statement id", HttpStatus.BAD_REQUEST, "TIKTOK_STATEMENT_ID_INVALID");
+        }
+        Map<String, String> query = new java.util.LinkedHashMap<>();
+        query.put("page_size", String.valueOf(Math.max(1, Math.min(pageSize, 100))));
+        if (pageToken != null && !pageToken.isBlank()) query.put("page_token", pageToken.trim());
+
+        JsonNode data = executor.call(connectionId, "GET",
+                String.format(STATEMENT_TRANSACTIONS_PATH, statementId.trim()), query, null);
+        JsonNode rows = data.path("statement_transactions");
+        if (!rows.isArray()) {
+            rows = data.path("transactions");
+        }
+        List<OrderStatementTransaction> list = new ArrayList<>();
+        if (rows.isArray()) {
+            for (JsonNode txn : rows) {
+                list.add(parseStatementTransaction(txn.path("order_id").asText(null), txn));
+            }
+        }
+        return new StatementTransactionsPage(
+                list,
+                data.path("next_page_token").asText(""),
+                data.path("total_count").asInt(list.size()));
     }
 
     /** Reads daily settlement statements (GET /finance/202309/statements). */
@@ -230,6 +269,7 @@ public class TiktokFinanceClient {
         for (JsonNode st : data.path("statements")) {
             list.add(new StatementSummary(
                     st.path("id").asText(null),
+                    st.path("payment_id").asText(null),
                     st.hasNonNull("statement_time") ? st.path("statement_time").asLong() : null,
                     st.path("payment_status").asText(null),
                     st.path("currency").asText("VND"),
@@ -246,8 +286,17 @@ public class TiktokFinanceClient {
 
     /** Reads unsettled paid orders (GET /finance/202507/orders/unsettled). */
     public List<OrderStatementTransaction> getUnsettledTransactions(Long connectionId, int pageSize, String pageToken) {
+        return getUnsettledTransactionsPage(connectionId, null, null, pageSize, pageToken).transactions();
+    }
+
+    /** Reads one page of unsettled paid orders with optional search_time_ge/lt filters (GET /finance/202507/orders/unsettled). */
+    public StatementTransactionsPage getUnsettledTransactionsPage(Long connectionId, Long searchTimeGe, Long searchTimeLt,
+                                                                  int pageSize, String pageToken) {
         Map<String, String> query = new java.util.LinkedHashMap<>();
         query.put("page_size", String.valueOf(Math.max(1, Math.min(pageSize, 100))));
+        query.put("sort_field", "order_create_time");
+        if (searchTimeGe != null) query.put("search_time_ge", String.valueOf(searchTimeGe));
+        if (searchTimeLt != null) query.put("search_time_lt", String.valueOf(searchTimeLt));
         if (pageToken != null && !pageToken.isBlank()) query.put("page_token", pageToken.trim());
 
         JsonNode data = executor.call(connectionId, "GET", UNSETTLED_PATH, query, null);
@@ -255,40 +304,79 @@ public class TiktokFinanceClient {
         for (JsonNode txn : data.path("transactions")) {
             list.add(parseStatementTransaction(txn.path("order_id").asText(null), txn));
         }
-        return list;
+        return new StatementTransactionsPage(
+                list,
+                data.path("next_page_token").asText(""),
+                data.path("total_count").asInt(list.size()));
     }
 
     private static OrderStatementTransaction parseStatementTransaction(String fallbackOrderId, JsonNode txn) {
         JsonNode rev = txn.path("revenue_breakdown");
-        JsonNode fee = txn.path("fee_tax_breakdown");
+        JsonNode feeTax = txn.path("fee_tax_breakdown");
+        JsonNode feeNode = feeTax.has("fee") && feeTax.path("fee").isObject() ? feeTax.path("fee") : feeTax;
+        JsonNode taxNode = feeTax.has("tax") && feeTax.path("tax").isObject() ? feeTax.path("tax") : feeTax;
         JsonNode ship = txn.path("shipping_cost_breakdown");
+
+        BigDecimal vat = amount(taxNode, "vat_amount");
+        BigDecimal pit = amount(taxNode, "pit_amount");
+        BigDecimal explicitTax = amount(taxNode, "tax_amount");
+        BigDecimal totalTax = explicitTax;
+        if (totalTax == null && (vat != null || pit != null)) {
+            totalTax = (vat != null ? vat : BigDecimal.ZERO).add(pit != null ? pit : BigDecimal.ZERO);
+        }
+
+        String txnId = firstText(txn, "id", "transaction_id");
+        boolean isUnsettledShape = txn.hasNonNull("est_settlement_amount")
+                || "UNSETTLED".equalsIgnoreCase(txn.path("status").asText(""));
+
         return new OrderStatementTransaction(
                 txn.path("order_id").asText(fallbackOrderId),
-                txn.path("transaction_id").asText(null),
+                txnId,
                 txn.path("statement_id").asText(null),
                 txn.hasNonNull("statement_time") ? txn.path("statement_time").asLong() : null,
-                txn.path("status").asText(null),
-                txn.path("estimated").asBoolean(false),
+                txn.path("status").asText(isUnsettledShape ? "UNSETTLED" : null),
+                txn.has("estimated") ? txn.path("estimated").asBoolean(false) : isUnsettledShape,
                 txn.path("currency").asText("VND"),
-                amount(txn, "revenue_amount"),
-                amount(txn, "fee_and_tax_amount"),
-                amount(txn, "shipping_cost_amount"),
-                amount(txn, "adjustment_amount"),
-                amount(txn, "settlement_amount"),
-                amount(rev, "gross_sales_amount"),
+                firstAmount(txn, "revenue_amount", "est_revenue_amount"),
+                firstAmount(txn, "fee_and_tax_amount", "est_fee_tax_amount"),
+                firstAmount(txn, "shipping_cost_amount", "est_shipping_cost_amount"),
+                firstAmount(txn, "adjustment_amount", "est_adjustment_amount"),
+                firstAmount(txn, "settlement_amount", "est_settlement_amount"),
+                firstAmount(rev, "subtotal_before_discount_amount", "gross_sales_amount"),
                 amount(rev, "seller_discount_amount"),
                 amount(rev, "platform_discount_amount"),
-                amount(rev, "customer_refund_amount"),
-                amount(fee, "platform_commission_amount"),
-                amount(fee, "service_fee_amount"),
-                amount(fee, "transaction_fee_amount"),
-                amount(fee, "tax_amount"),
-                amount(ship, "customer_shipping_fee_amount"),
+                firstAmount(rev, "refund_subtotal_before_discount_amount", "customer_refund_amount"),
+                amount(feeNode, "platform_commission_amount"),
+                firstAmount(feeNode, "sfp_service_fee_amount", "service_fee_amount"),
+                amount(feeNode, "transaction_fee_amount"),
+                amount(feeNode, "order_processing_fee_amount"),
+                vat,
+                pit,
+                totalTax,
+                firstAmount(ship, "customer_paid_shipping_fee_amount", "customer_shipping_fee_amount"),
                 amount(ship, "actual_shipping_fee_amount"),
                 amount(ship, "shipping_fee_subsidy_amount"),
                 amount(ship, "seller_shipping_discount_amount"),
                 amount(ship, "return_shipping_fee_amount")
         );
+    }
+
+    private static String firstText(JsonNode node, String... fields) {
+        for (String f : fields) {
+            if (node.hasNonNull(f)) {
+                String v = node.path(f).asText("");
+                if (!v.isBlank()) return v;
+            }
+        }
+        return null;
+    }
+
+    private static BigDecimal firstAmount(JsonNode node, String... fields) {
+        for (String f : fields) {
+            BigDecimal v = amount(node, f);
+            if (v != null) return v;
+        }
+        return null;
     }
 
     private static PriceBreakdown breakdown(String id, JsonNode node) {
