@@ -11,11 +11,8 @@ ALTER TABLE promotion_events
     ADD COLUMN external_ref        varchar(128),
     ADD COLUMN updated_by          bigint;
 
-CREATE INDEX idx_promotion_events_tenant_dates
+CREATE INDEX IF NOT EXISTS idx_promotion_events_tenant_dates
     ON promotion_events (tenant_id, start_date, end_date);
-
-CREATE INDEX idx_promotion_items_promotion
-    ON promotion_items (promotion_id, sku_id);
 
 -- 2. Merchant JOIN/SKIP decisions on SmartOmni's canonical platform reference events
 CREATE TABLE sales_calendar_decisions (
