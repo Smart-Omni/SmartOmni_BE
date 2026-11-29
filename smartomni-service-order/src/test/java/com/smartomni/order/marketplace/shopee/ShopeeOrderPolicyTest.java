@@ -77,4 +77,17 @@ class ShopeeOrderPolicyTest {
         order.setCourierScannedAt(Instant.now());
         assertFalse(policy.restockOnCancel(OrderStatus.TO_SHIP, order));
     }
+
+    @Test
+    void completedAtUsesPlatformUpdatedAtWhenPresent() {
+        Order order = new Order();
+        Instant historical = Instant.parse("2026-10-01T10:00:00Z");
+        order.setPlatformUpdatedAt(historical);
+        assertEquals(historical, policy.completedAt(order));
+
+        order.setPlatformUpdatedAt(null);
+        Instant before = Instant.now();
+        Instant fallback = policy.completedAt(order);
+        assertFalse(fallback.isBefore(before));
+    }
 }

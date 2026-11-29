@@ -174,6 +174,37 @@ class LoyaltyCampaignAndRewardServiceTest {
                 any(), any(), any(), any());
     }
 
+    @Test
+    void campaignServiceRejectsImportModeAndFractionalPercentForShopee() {
+        LoyaltyCampaignService campaignService = new LoyaltyCampaignService(jdbcTemplate);
+        when(jdbcTemplate.query(contains("FROM marketplace_connections"), any(RowMapper.class), eq(1L), eq(20L)))
+                .thenAnswer(inv -> {
+                    RowMapper<?> mapper = inv.getArgument(1);
+                    ResultSet rs = mock(ResultSet.class);
+                    when(rs.getLong("id")).thenReturn(20L);
+                    when(rs.getString("platform")).thenReturn("shopee");
+                    when(rs.getString("status")).thenReturn("connected");
+                    when(rs.getString("shop_name")).thenReturn("Shopee Shop");
+                    return List.of(mapper.mapRow(rs, 0));
+                });
+
+        Instant start = Instant.now();
+        Instant end = start.plus(30, ChronoUnit.DAYS);
+        assertThatThrownBy(() -> campaignService.createCampaign(2L, 1L,
+                com.smartomni.order.dto.loyalty.CreateCampaignRequest.builder()
+                        .connectionId(20L).name("VIP").discountPercent(BigDecimal.TEN).requiredPoints(500L)
+                        .quantity(10).provisioningMode("import").startsAt(start).endsAt(end).build()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("provisioningMode 'api'");
+
+        assertThatThrownBy(() -> campaignService.createCampaign(2L, 1L,
+                com.smartomni.order.dto.loyalty.CreateCampaignRequest.builder()
+                        .connectionId(20L).name("VIP").discountPercent(new BigDecimal("12.5")).requiredPoints(500L)
+                        .quantity(10).provisioningMode("api").startsAt(start).endsAt(end).build()))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("whole number");
+    }
+
     private void mockCampaignRow(Long id, long requiredPoints, int qty, int reserved, String status, String connStatus) {
         when(jdbcTemplate.query(contains("FROM loyalty_reward_campaigns c"), any(RowMapper.class), eq(1L), eq(id)))
                 .thenAnswer(inv -> {
@@ -205,6 +236,8 @@ class LoyaltyCampaignAndRewardServiceTest {
                     when(rs.getLong("connection_id")).thenReturn(3L);
                     when(rs.getString("campaign_name")).thenReturn("Silver 10%");
                     when(rs.getBigDecimal("discount_percent")).thenReturn(BigDecimal.TEN);
+                    when(rs.getBigDecimal("min_order_amount")).thenReturn(new BigDecimal("200000"));
+                    when(rs.getBigDecimal("max_discount_amount")).thenReturn(new BigDecimal("50000"));
                     when(rs.getString("provisioning_mode")).thenReturn("import");
                     when(rs.getString("external_coupon_id")).thenReturn(null);
                     when(rs.getTimestamp("starts_at")).thenReturn(Timestamp.from(Instant.now().minus(1, ChronoUnit.DAYS)));
