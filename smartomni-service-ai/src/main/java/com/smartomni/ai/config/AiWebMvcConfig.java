@@ -20,7 +20,8 @@ public class AiWebMvcConfig implements WebMvcConfigurer {
                 .addPathPatterns(
                         "/api/v1/ai/forecasting/**",
                         "/api/v1/ai/forecast/**",
-                        "/api/v1/ai/recommendations/**"
+                        "/api/v1/ai/recommendations/**",
+                        "/api/v1/ai/advisor/**"
                 );
     }
 }

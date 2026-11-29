@@ -41,7 +41,8 @@ public class AiSubscriptionPlanFilter extends OncePerRequestFilter {
     static boolean isProtectedAiPath(String path) {
         return path.startsWith("/api/v1/ai/forecasting")
                 || path.startsWith("/api/v1/ai/forecast")
-                || path.startsWith("/api/v1/ai/recommendations");
+                || path.startsWith("/api/v1/ai/recommendations")
+                || path.startsWith("/api/v1/ai/advisor");
     }
 
     @Override
