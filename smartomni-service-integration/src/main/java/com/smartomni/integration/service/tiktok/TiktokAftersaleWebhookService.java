@@ -9,8 +9,9 @@ import com.smartomni.integration.dto.tiktok.TiktokCancellationResponse;
 import com.smartomni.integration.dto.tiktok.TiktokOrderDetailResponse;
 import com.smartomni.integration.dto.tiktok.TiktokReturnResponse;
 import com.smartomni.integration.entity.MarketplaceConnection;
-import lombok.RequiredArgsConstructor;
+import com.smartomni.integration.service.finance.MarketplaceFinanceSyncService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -35,13 +36,33 @@ import org.springframework.stereotype.Service;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class TiktokAftersaleWebhookService {
 
     private final TiktokReturnClient returnClient;
     private final TiktokCancellationClient cancellationClient;
     private final TiktokOrderClient orderClient;
     private final TiktokReturnService returnService;
+    private final MarketplaceFinanceSyncService financeSyncService;
+
+    public TiktokAftersaleWebhookService(TiktokReturnClient returnClient,
+                                         TiktokCancellationClient cancellationClient,
+                                         TiktokOrderClient orderClient,
+                                         TiktokReturnService returnService) {
+        this(returnClient, cancellationClient, orderClient, returnService, null);
+    }
+
+    @Autowired
+    public TiktokAftersaleWebhookService(TiktokReturnClient returnClient,
+                                         TiktokCancellationClient cancellationClient,
+                                         TiktokOrderClient orderClient,
+                                         TiktokReturnService returnService,
+                                         @Autowired(required = false) MarketplaceFinanceSyncService financeSyncService) {
+        this.returnClient = returnClient;
+        this.cancellationClient = cancellationClient;
+        this.orderClient = orderClient;
+        this.returnService = returnService;
+        this.financeSyncService = financeSyncService;
+    }
 
     /** @return the current record that was applied, or {@code null} when TikTok does not return it */
     public TiktokReturnResponse handleReturnEvent(Long tenantId, MarketplaceConnection connection, JsonNode data) {
@@ -60,6 +81,9 @@ public class TiktokAftersaleWebhookService {
     public void applyReturn(Long tenantId, MarketplaceConnection connection, TiktokReturnResponse current) {
         boolean partial = isPartial(connection, current);
         returnService.forwardCurrentReturn(tenantId, connection.getId(), current, partial);
+        if (financeSyncService != null && current.getOrderId() != null && !current.getOrderId().isBlank()) {
+            financeSyncService.syncTiktokOrderFinance(connection, current.getOrderId());
+        }
         log.info("TikTok return {} of order {} applied: status={} partial={}", current.getReturnId(),
                 current.getOrderId(), current.getReturnStatus(), partial);
     }
