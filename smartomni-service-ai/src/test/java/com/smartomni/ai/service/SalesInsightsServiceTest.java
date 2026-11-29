@@ -100,4 +100,46 @@ class SalesInsightsServiceTest {
         assertEquals(1095, res3y.periodDays());
         assertEquals(6, res3y.chart().size());
     }
+
+    @Test
+    void marksDeductionsEstimatedWhenSnapshotCoverageIsPartial() throws Exception {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        Clock fixed = Clock.fixed(Instant.parse("2026-11-28T03:00:00Z"), Clock.systemUTC().getZone());
+        SalesInsightsService service = new SalesInsightsService(jdbc, fixed);
+
+        doNothing().when(jdbc).query(anyString(), any(SqlParameterSource.class), any(RowCallbackHandler.class));
+        when(jdbc.query(anyString(), any(SqlParameterSource.class), any(RowMapper.class))).thenAnswer(inv -> {
+            String sql = inv.getArgument(0, String.class);
+            if (sql.contains("FROM orders") && sql.contains("merch_val")) {
+                RowMapper<?> mapper = inv.getArgument(2);
+                var rs = mock(java.sql.ResultSet.class);
+                when(rs.getString("status")).thenReturn("completed");
+                when(rs.getBigDecimal("merch_val")).thenReturn(new BigDecimal("280000"));
+                when(rs.getTimestamp("order_ts")).thenReturn(java.sql.Timestamp.from(Instant.parse("2026-11-27T04:00:00Z")));
+                // Two eligible orders in the period
+                return List.of(mapper.mapRow(rs, 0), mapper.mapRow(rs, 1));
+            }
+            return List.of();
+        });
+        when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), eq(BigDecimal.class))).thenReturn(BigDecimal.ZERO);
+        when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), any(RowMapper.class))).thenAnswer(inv -> {
+            RowMapper<?> mapper = inv.getArgument(2);
+            var rs = mock(java.sql.ResultSet.class);
+            // Only 1 of 2 orders has a settled snapshot (any_estimated = false, snap_count = 1 < eligibleCount = 2)
+            when(rs.getLong("snap_count")).thenReturn(1L);
+            when(rs.getBigDecimal("platform_fees")).thenReturn(new BigDecimal("32200"));
+            when(rs.getBigDecimal("seller_shipping_cost")).thenReturn(new BigDecimal("5000"));
+            when(rs.getBigDecimal("seller_return_refund")).thenReturn(BigDecimal.ZERO);
+            when(rs.getBigDecimal("reverse_shipping_fee")).thenReturn(BigDecimal.ZERO);
+            when(rs.getBigDecimal("other_adjustments")).thenReturn(new BigDecimal("4200"));
+            when(rs.getBoolean("any_estimated")).thenReturn(false);
+            return mapper.mapRow(rs, 0);
+        });
+
+        SalesInsightsResponse res = service.getSalesInsights(1L, 7);
+        assertEquals(2L, res.tiktok().orders());
+        assertEquals(1L, res.tiktok().deductions().snapshotCoverageCount());
+        assertTrue(res.tiktok().deductions().estimated());
+        assertEquals(new BigDecimal("32200"), res.tiktok().deductions().platformFees());
+    }
 }

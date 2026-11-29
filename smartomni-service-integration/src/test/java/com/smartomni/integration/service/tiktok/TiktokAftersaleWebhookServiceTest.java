@@ -83,6 +83,18 @@ class TiktokAftersaleWebhookServiceTest {
     }
 
     @Test
+    void applyReturnAlsoResyncsTiktokFinanceSnapshotWhenConfigured() {
+        var financeSync = mock(com.smartomni.integration.service.finance.MarketplaceFinanceSyncService.class);
+        TiktokAftersaleWebhookService wired = new TiktokAftersaleWebhookService(
+                returnClient, cancellationClient, orderClient, returnService, financeSync);
+        orderHasLines(2);
+
+        wired.applyReturn(5L, connection, current("RETURN_OR_REFUND_REQUEST_COMPLETE", 250, 1));
+
+        verify(financeSync).syncTiktokOrderFinance(connection, "ORD-1");
+    }
+
+    @Test
     void returnedLinesCarryTheSmartOmniSkuAndThePlatformUpdateTime() throws Exception {
         when(returnClient.getReturnDetail(10L, "RET-1")).thenReturn(current("RETURN_OR_REFUND_REQUEST_SUCCESS", 200, 2));
         orderHasLines(2);
