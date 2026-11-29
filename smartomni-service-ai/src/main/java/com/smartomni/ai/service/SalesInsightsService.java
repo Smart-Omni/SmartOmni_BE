@@ -180,7 +180,7 @@ public class SalesInsightsService {
 
         BigDecimal confirmedRefunds = loadConfirmedRefunds(tenantId, platform, start, end);
         List<OrderBucket> orderSeries = buildOrderBuckets(buckets, currentOrders);
-        DeductionsBreakdown deductions = loadDeductions(tenantId, platform, start, end, sales, confirmedRefunds);
+        DeductionsBreakdown deductions = loadDeductions(tenantId, platform, start, end, sales, confirmedRefunds, eligibleCount);
 
         List<TopProductItem> allProducts = loadTopProducts(tenantId, platform, start, end);
         List<TopProductItem> top10 = new ArrayList<>();
@@ -274,7 +274,7 @@ public class SalesInsightsService {
     }
 
     private DeductionsBreakdown loadDeductions(Long tenantId, String platform, Instant start, Instant end,
-                                             BigDecimal sales, BigDecimal confirmedRefunds) {
+                                             BigDecimal sales, BigDecimal confirmedRefunds, long eligibleCount) {
         String sql = """
                 SELECT COUNT(s.id) AS snap_count,
                        SUM(COALESCE(s.platform_fees, 0)) AS platform_fees,
@@ -318,6 +318,7 @@ public class SalesInsightsService {
             BigDecimal otherAdj = nz(rs.getBigDecimal("other_adjustments"));
             BigDecimal totalDeductions = platformFees.add(shippingCost).add(buyerRefunds).add(reverseShipping).add(otherAdj);
             BigDecimal receivedEstimate = sales.subtract(totalDeductions).max(BigDecimal.ZERO);
+            boolean partialOrEstimated = rs.getBoolean("any_estimated") || snapCount < eligibleCount;
             return new DeductionsBreakdown(
                     platformFees,
                     shippingCost,
@@ -326,7 +327,7 @@ public class SalesInsightsService {
                     otherAdj,
                     totalDeductions,
                     receivedEstimate,
-                    rs.getBoolean("any_estimated"),
+                    partialOrEstimated,
                     snapCount
             );
         });
