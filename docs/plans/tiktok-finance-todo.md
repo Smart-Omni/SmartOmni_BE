@@ -1,8 +1,9 @@
 # TO-DO (Checkback Later): TikTok Shop Finance & Statement Integration
 
 **Created:** 2026-11-28  
-**Status:** TO-DO / Unverified against live TikTok Partner Center API  
-**Context:** Implementing **"So sánh doanh thu"** (`ApiSalesInsights.jsx`) via Option 2 — adding mock TikTok Finance/Statement endpoints to `Smartomni-Tiktok-Simulator` so local development and end-to-end tests can exercise full side-by-side revenue and fee breakdowns (`Khoản trừ`) for both Shopee and TikTok Shop.
+**Updated:** 2026-11-30  
+**Status:** Implemented against TikTok Shop Open API (v202309/v202501/v202507) & VN Seller Policy in `Smartomni-Tiktok-Simulator` (`feature/tiktok-finance-api`); pending live Partner Center sandbox verification before production go-live.  
+**Context:** **"Doanh thu"** (`ApiSalesInsights.jsx`) now ingests live TikTok Shop finance snapshots (`order_finance_snapshots`) across manual order sync, webhooks (`ORDER_STATUS_CHANGE`, `RETURN_STATUS_CHANGE`), fallback polling, on-demand refresh, and `POST /api/v1/tiktok/finance/sync`.
 
 ---
 
