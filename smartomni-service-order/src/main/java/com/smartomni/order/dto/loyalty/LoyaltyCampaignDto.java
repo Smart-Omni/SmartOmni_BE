@@ -21,6 +21,8 @@ public class LoyaltyCampaignDto {
     private Long createdBy;
     private String name;
     private BigDecimal discountPercent;
+    private BigDecimal minOrderAmount;
+    private BigDecimal maxDiscountAmount;
     private Long requiredPoints;
     private Integer quantity;
     private Integer reservedCount;

@@ -72,4 +72,13 @@ public class ShopeeOrderPolicy implements MarketplaceOrderPolicy {
     public Order handleReturn(Long tenantId, Order order, ProcessReturnRequest request) {
         return returnHandler.handle(tenantId, order, request);
     }
+
+    /**
+     * Uses Shopee's {@code update_time} when the order reached COMPLETED so historical completed orders
+     * synced via batch sync or on-demand loyalty refresh keep their true 15-day eligibility date.
+     */
+    @Override
+    public java.time.Instant completedAt(Order order) {
+        return order.getPlatformUpdatedAt() != null ? order.getPlatformUpdatedAt() : java.time.Instant.now();
+    }
 }

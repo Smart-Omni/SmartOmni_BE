@@ -114,6 +114,8 @@ public class LoyaltyTierService {
                         .name(tier.getName())
                         .requiredPoints(tier.getRequiredPoints())
                         .discountPercent(tier.getDiscountPercent())
+                        .minOrderAmount(tier.getMinOrderAmount())
+                        .maxDiscountAmount(tier.getMaxDiscountAmount())
                         .provisioningMode(mode)
                         .status("active");
                 if (link != null) {
@@ -134,6 +136,8 @@ public class LoyaltyTierService {
                         .name(tier.getName())
                         .requiredPoints(tier.getRequiredPoints())
                         .discountPercent(tier.getDiscountPercent())
+                        .minOrderAmount(tier.getMinOrderAmount())
+                        .maxDiscountAmount(tier.getMaxDiscountAmount())
                         .quantity(link == null ? DEFAULT_QUANTITY : link.freeCodes())
                         .provisioningMode(mode)
                         .tiktokBatchTitle(link == null ? null : tier.getTiktokBatchTitle())
@@ -184,6 +188,22 @@ public class LoyaltyTierService {
                 throw invalid(("shopee".equals(platform) ? "Shopee vouchers" : "TikTok code batches")
                         + " take a whole-number % (" + name + ")");
             }
+            BigDecimal minOrderAmount = null;
+            BigDecimal maxDiscountAmount = null;
+            if ("shopee".equals(platform)) {
+                if (t.getMinOrderAmount() != null) {
+                    if (t.getMinOrderAmount().signum() < 0) {
+                        throw invalid("Min spend for " + name + " must be >= 0");
+                    }
+                    minOrderAmount = t.getMinOrderAmount().signum() == 0 ? null : t.getMinOrderAmount();
+                }
+                if (t.getMaxDiscountAmount() != null) {
+                    if (t.getMaxDiscountAmount().signum() < 0) {
+                        throw invalid("Max discount for " + name + " must be >= 0");
+                    }
+                    maxDiscountAmount = t.getMaxDiscountAmount().signum() == 0 ? null : t.getMaxDiscountAmount();
+                }
+            }
             String batchTitle = null;
             if (TIKTOK.equals(platform)) {
                 batchTitle = t.getTiktokBatchTitle() == null ? "" : t.getTiktokBatchTitle().trim();
@@ -195,7 +215,9 @@ public class LoyaltyTierService {
                 }
             }
             clean.add(LoyaltyTierSetupDto.Tier.builder().campaignId(t.getCampaignId()).name(name)
-                    .requiredPoints(t.getRequiredPoints()).discountPercent(pct).tiktokBatchTitle(batchTitle).build());
+                    .requiredPoints(t.getRequiredPoints()).discountPercent(pct)
+                    .minOrderAmount(minOrderAmount).maxDiscountAmount(maxDiscountAmount)
+                    .tiktokBatchTitle(batchTitle).build());
         }
         clean.sort(java.util.Comparator.comparingLong(LoyaltyTierSetupDto.Tier::getRequiredPoints));
         return clean;
@@ -244,8 +266,8 @@ public class LoyaltyTierService {
 
     private List<TierRow> activeTiers(Long tenantId) {
         return jdbcTemplate.query(
-                "SELECT id, connection_id, name, required_points, discount_percent, quantity, reserved_count, "
-                        + "tiktok_batch_title, ends_at "
+                "SELECT id, connection_id, name, required_points, discount_percent, min_order_amount, max_discount_amount, "
+                        + "quantity, reserved_count, tiktok_batch_title, ends_at "
                         + "FROM loyalty_reward_campaigns WHERE tenant_id = ? AND status = 'active' "
                         + "ORDER BY connection_id, required_points, id",
                 (rs, i) -> new TierRow(rs.getLong("connection_id"), LoyaltyTierSetupDto.Tier.builder()
@@ -253,6 +275,8 @@ public class LoyaltyTierService {
                         .name(rs.getString("name"))
                         .requiredPoints(rs.getLong("required_points"))
                         .discountPercent(rs.getBigDecimal("discount_percent"))
+                        .minOrderAmount(rs.getBigDecimal("min_order_amount"))
+                        .maxDiscountAmount(rs.getBigDecimal("max_discount_amount"))
                         .quantity(rs.getInt("quantity"))
                         .availableQuantity(Math.max(0, rs.getInt("quantity") - rs.getInt("reserved_count")))
                         .tiktokBatchTitle(rs.getString("tiktok_batch_title"))

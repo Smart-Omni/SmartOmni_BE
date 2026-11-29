@@ -17,6 +17,8 @@ public class LoyaltyRewardRequestDto {
     private Long tenantId;
     private Long campaignId;
     private String campaignName;
+    private String platform;
+    private String shopName;
     private BigDecimal discountPercent;
     private Long customerId;
     private String requestKey;

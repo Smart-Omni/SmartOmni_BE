@@ -60,21 +60,49 @@ public class LoyaltyClaimService {
         try {
             return customerService.claimOrderPoints(customerId, tenantId, request);
         } catch (BusinessException local) {
-            if (!NOT_SYNCED.contains(local.getErrorCode()) || !mayAskTiktok(request)) {
+            if (!NOT_SYNCED.contains(local.getErrorCode())) {
                 countUnknown(key, local);
                 throw local;
             }
-            TiktokOrderRefreshClient.Result tiktok = refreshClient.refresh(tenantId, request.getPlatformOrderId().trim());
-            if (tiktok.outcome() != TiktokOrderRefreshClient.Outcome.FOUND) {
+            String platform = LoyaltyCustomerService.normalizePlatform(request.getPlatform());
+            String orderId = request.getPlatformOrderId().trim();
+            RefreshedOrder refreshed = refreshFromMarketplace(tenantId, platform, orderId);
+            if (refreshed == null || refreshed.result().outcome() != TiktokOrderRefreshClient.Outcome.FOUND) {
                 countUnknown(key, local);
                 throw local;
             }
-            if (!tiktok.completed()) {
-                throw new BusinessException("Only COMPLETED orders can be claimed for loyalty points (TikTok status: "
-                        + tiktok.orderStatus() + ")", HttpStatus.BAD_REQUEST, "ORDER_NOT_COMPLETED");
+            if (!refreshed.result().completed()) {
+                throw new BusinessException("Only COMPLETED orders can be claimed for loyalty points ("
+                        + refreshed.label() + " status: " + refreshed.result().orderStatus() + ")",
+                        HttpStatus.BAD_REQUEST, "ORDER_NOT_COMPLETED");
             }
             return claimAfterSync(customerId, tenantId, request);
         }
+    }
+
+    private RefreshedOrder refreshFromMarketplace(Long tenantId, String platform, String orderId) {
+        if ("shopee".equals(platform)) {
+            TiktokOrderRefreshClient.Result shopee = refreshClient.refreshShopee(tenantId, orderId);
+            return shopee == null ? null : new RefreshedOrder("Shopee", shopee);
+        }
+        if ("tiktok_shop".equals(platform)) {
+            TiktokOrderRefreshClient.Result tiktok = refreshClient.refresh(tenantId, orderId);
+            return tiktok == null ? null : new RefreshedOrder("TikTok", tiktok);
+        }
+        // Auto-detect: try TikTok first; if not found or not connected, fall back to Shopee.
+        TiktokOrderRefreshClient.Result tiktok = refreshClient.refresh(tenantId, orderId);
+        if (tiktok != null && tiktok.outcome() == TiktokOrderRefreshClient.Outcome.FOUND) {
+            return new RefreshedOrder("TikTok", tiktok);
+        }
+        TiktokOrderRefreshClient.Result shopee = refreshClient.refreshShopee(tenantId, orderId);
+        if (shopee != null && shopee.outcome() == TiktokOrderRefreshClient.Outcome.FOUND) {
+            return new RefreshedOrder("Shopee", shopee);
+        }
+        return tiktok != null ? new RefreshedOrder("TikTok", tiktok)
+                : (shopee != null ? new RefreshedOrder("Shopee", shopee) : null);
+    }
+
+    private record RefreshedOrder(String label, TiktokOrderRefreshClient.Result result) {
     }
 
     private LoyaltyClaimDto claimAfterSync(Long customerId, Long tenantId, ClaimPointsRequest request) {
@@ -88,13 +116,8 @@ public class LoyaltyClaimService {
                 }
             }
         }
-        throw new BusinessException("The order is being synced from TikTok Shop; try again in a few minutes",
+        throw new BusinessException("The order is being synced from the marketplace; try again in a few minutes",
                 HttpStatus.CONFLICT, "ORDER_SYNCING");
-    }
-
-    private static boolean mayAskTiktok(ClaimPointsRequest request) {
-        String platform = LoyaltyCustomerService.normalizePlatform(request.getPlatform());
-        return platform == null || "tiktok_shop".equals(platform);
     }
 
     private static String attemptsKey(Long tenantId, Long customerId) {
