@@ -1,16 +1,24 @@
 package com.smartomni.ai.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartomni.ai.client.MarketplacePromoInternalClient;
+import com.smartomni.ai.client.MarketplacePromoInternalClient.EngagementEnvelope;
+import com.smartomni.ai.client.MarketplacePromoInternalClient.LivePromotionItem;
 import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse;
 import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse.SkuAdvisorRecommendation;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
+import com.smartomni.ai.dto.insights.OrderOutcomesResponse;
 import com.smartomni.ai.dto.insights.SalesInsightsResponse;
 import com.smartomni.ai.dto.insights.ShopHealthInsightsResponse;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.sql.Timestamp;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
@@ -36,6 +44,8 @@ public class AiContextBuilder {
     private final SalesInsightsService salesInsightsService;
     private final ShopHealthInsightsService shopHealthInsightsService;
     private final SalesCalendarService salesCalendarService;
+    private final MarketplacePromoInternalClient promoInternalClient;
+    private final NamedParameterJdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
@@ -44,9 +54,11 @@ public class AiContextBuilder {
                             SalesInsightsService salesInsightsService,
                             ShopHealthInsightsService shopHealthInsightsService,
                             SalesCalendarService salesCalendarService,
+                            MarketplacePromoInternalClient promoInternalClient,
+                            NamedParameterJdbcTemplate jdbc,
                             ObjectMapper objectMapper) {
         this(inventoryAdvisorService, salesInsightsService, shopHealthInsightsService,
-                salesCalendarService, objectMapper, Clock.systemUTC());
+                salesCalendarService, promoInternalClient, jdbc, objectMapper, Clock.systemUTC());
     }
 
     AiContextBuilder(InventoryAdvisorService inventoryAdvisorService,
@@ -55,10 +67,24 @@ public class AiContextBuilder {
                      SalesCalendarService salesCalendarService,
                      ObjectMapper objectMapper,
                      Clock clock) {
+        this(inventoryAdvisorService, salesInsightsService, shopHealthInsightsService,
+                salesCalendarService, null, null, objectMapper, clock);
+    }
+
+    AiContextBuilder(InventoryAdvisorService inventoryAdvisorService,
+                     SalesInsightsService salesInsightsService,
+                     ShopHealthInsightsService shopHealthInsightsService,
+                     SalesCalendarService salesCalendarService,
+                     MarketplacePromoInternalClient promoInternalClient,
+                     NamedParameterJdbcTemplate jdbc,
+                     ObjectMapper objectMapper,
+                     Clock clock) {
         this.inventoryAdvisorService = inventoryAdvisorService;
         this.salesInsightsService = salesInsightsService;
         this.shopHealthInsightsService = shopHealthInsightsService;
         this.salesCalendarService = salesCalendarService;
+        this.promoInternalClient = promoInternalClient;
+        this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -153,6 +179,64 @@ public class AiContextBuilder {
         calendarBlock.put("upcoming30Days", upcoming.stream().limit(10).map(this::summarizeEvent).toList());
         calendarBlock.put("recent30Days", recent.stream().limit(6).map(this::summarizeEvent).toList());
         pack.put("salesCalendar", calendarBlock);
+
+        // 5. Phase 2: Live marketplace promotions, conversion/engagement, reviews, return reasons, & fee rate
+        if (promoInternalClient != null) {
+            List<LivePromotionItem> livePromos = safeCall(() -> promoInternalClient.fetchLivePromotions(tenantId), List.of());
+            if (!livePromos.isEmpty()) {
+                meta.put("livePromoCount", livePromos.size());
+                pack.put("liveMarketplacePromotions", livePromos.stream().limit(8).map(p -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("platform", p.platform());
+                    m.put("type", p.promoType());
+                    m.put("name", p.name());
+                    m.put("status", p.status());
+                    if (p.code() != null) m.put("code", p.code());
+                    if (p.discountPercent() != null) m.put("discountPct", p.discountPercent());
+                    if (p.usageQuantity() != null) m.put("usage", (p.currentUsage() != null ? p.currentUsage() : 0) + "/" + p.usageQuantity());
+                    if (p.livestream()) m.put("livestream", true);
+                    return m;
+                }).toList());
+            }
+
+            EngagementEnvelope engagement = safeCall(() -> promoInternalClient.fetchEngagement(tenantId), EngagementEnvelope.empty());
+            Map<String, Object> diagBlock = new LinkedHashMap<>();
+            if (!engagement.items().isEmpty()) {
+                diagBlock.put("shopeeProductMetrics", engagement.items().stream().limit(8).toList());
+            }
+            List<MarketplacePromoInternalClient.ReviewCommentItem> notableComments = engagement.recentComments().stream()
+                    .filter(c -> c.ratingStar() <= 3 || (c.comment() != null && !c.comment().isBlank()))
+                    .limit(5)
+                    .toList();
+            if (!notableComments.isEmpty()) {
+                diagBlock.put("recentShopeeReviews", notableComments);
+            }
+            Long storefrontClicks30d = loadStorefrontClicks30d(tenantId, todayVn);
+            if (storefrontClicks30d != null && storefrontClicks30d > 0) {
+                diagBlock.put("storefrontRedirectClicks30d", storefrontClicks30d);
+            }
+            OrderOutcomesResponse outcomes = safeCall(() -> shopHealthInsightsService.getOrderOutcomes(tenantId, 30), null);
+            if (outcomes != null) {
+                Map<String, Object> reasons = new LinkedHashMap<>();
+                if (outcomes.cancelReasons() != null && !outcomes.cancelReasons().isEmpty()) {
+                    reasons.put("topCancelReasons", outcomes.cancelReasons().stream().limit(3).toList());
+                }
+                if (outcomes.returnReasons() != null && !outcomes.returnReasons().isEmpty()) {
+                    reasons.put("topReturnReasons", outcomes.returnReasons().stream().limit(3).toList());
+                }
+                if (!reasons.isEmpty()) {
+                    diagBlock.put("orderOutcomeReasons30d", reasons);
+                }
+            }
+            var feeRate = safeCall(() -> inventoryAdvisorService.computeAveragePlatformFeeRate(tenantId), null);
+            if (feeRate != null) {
+                diagBlock.put("avgPlatformFeeRatePct", feeRate.feeRatePct());
+                diagBlock.put("avgPlatformFeeRateSource", feeRate.source());
+            }
+            if (!diagBlock.isEmpty()) {
+                pack.put("conversionReviewsAndMargin", diagBlock);
+            }
+        }
 
         String contextJson = serializeBounded(pack);
         String systemInstruction = buildSystemInstruction(contextJson);
@@ -272,6 +356,19 @@ public class AiContextBuilder {
 
                 MERCHANT_CONTEXT_PACK:
                 """ + contextJson;
+    }
+
+    private Long loadStorefrontClicks30d(Long tenantId, LocalDate todayVn) {
+        if (jdbc == null) return null;
+        try {
+            Instant from = todayVn.minusDays(29).atStartOfDay(VN_ZONE).toInstant();
+            return jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM redirect_click_events WHERE tenant_id = :tenantId AND clicked_at >= :from",
+                    new MapSqlParameterSource().addValue("tenantId", tenantId).addValue("from", Timestamp.from(from)),
+                    Long.class);
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     private <T> T safeCall(java.util.function.Supplier<T> supplier, T fallback) {

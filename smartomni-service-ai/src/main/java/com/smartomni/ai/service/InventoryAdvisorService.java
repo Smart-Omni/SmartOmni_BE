@@ -7,6 +7,9 @@ import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse.AdvisorSummary;
 import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse.SkuAdvisorRecommendation;
 import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse.UpcomingEventSummary;
 import com.smartomni.ai.dto.advisor.GenerateSnapshotRequest;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.MarginCheckRequest;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.SkuMarginCheckItem;
 import com.smartomni.ai.dto.advisor.PlanningConfigDto;
 import com.smartomni.ai.dto.advisor.PlanningConfigsResponse;
 import com.smartomni.ai.dto.advisor.UpsertPlanningConfigRequest;
@@ -54,6 +57,9 @@ public class InventoryAdvisorService {
     private static final BigDecimal DEFAULT_MAJOR_UPLIFT = new BigDecimal("40.0");
     private static final BigDecimal DEFAULT_MINOR_UPLIFT = new BigDecimal("25.0");
     private static final BigDecimal MAX_BENCHMARK_UPLIFT = new BigDecimal("200.0");
+    private static final BigDecimal DEFAULT_FEE_RATE_PCT = new BigDecimal("12.0");
+    private static final BigDecimal HUNDRED = new BigDecimal("100");
+    private static final BigDecimal LOW_MARGIN_THRESHOLD_PCT = new BigDecimal("10.0");
 
     private final NamedParameterJdbcTemplate jdbc;
     private final SalesCalendarService salesCalendarService;
@@ -440,6 +446,119 @@ public class InventoryAdvisorService {
                         cfg.leadTimeDays(), cfg.safetyStockDays(), cfg.safetyStockUnits(), cfg.moq(), cfg.costPrice(),
                         "SKU", clock.instant()));
     }
+
+    /**
+     * Pre-sale margin guardrail: evaluates unit profit & net margin for a proposed discount %
+     * using each SKU's configured {@code cost_price} and average marketplace fee rate from {@code order_finance_snapshots}.
+     */
+    @Transactional(readOnly = true)
+    public MarginGuardrailResponse checkPreSaleMargin(Long tenantId, MarginCheckRequest req) {
+        requireTenant(tenantId);
+        BigDecimal discountPct = (req != null && req.discountPercent() != null) ? req.discountPercent() : BigDecimal.ZERO;
+        if (discountPct.compareTo(BigDecimal.ZERO) < 0 || discountPct.compareTo(HUNDRED) > 0) {
+            throw new BusinessException("Phần trăm giảm giá phải từ 0% đến 100%", HttpStatus.BAD_REQUEST, "INVALID_DISCOUNT_PERCENT");
+        }
+        FeeRateEstimate feeEstimate = computeAveragePlatformFeeRate(tenantId);
+        PlanningConfigBundle configBundle = loadPlanningConfigBundle(tenantId);
+        List<SkuStockRow> activeSkus = loadActiveSkuStocks(tenantId);
+        if (req != null && req.skuId() != null) {
+            activeSkus = activeSkus.stream().filter(s -> req.skuId().equals(s.skuId())).toList();
+        }
+
+        List<SkuMarginCheckItem> items = new ArrayList<>();
+        int lossRiskCount = 0;
+        int lowMarginCount = 0;
+        int missingCostCount = 0;
+
+        BigDecimal keepRatio = HUNDRED.subtract(discountPct).divide(HUNDRED, 4, RoundingMode.HALF_UP);
+        BigDecimal feeRatio = feeEstimate.feeRatePct().divide(HUNDRED, 4, RoundingMode.HALF_UP);
+
+        for (SkuStockRow sku : activeSkus) {
+            BigDecimal basePrice = sku.basePrice() != null ? sku.basePrice() : BigDecimal.ZERO;
+            BigDecimal discountedPrice = basePrice.multiply(keepRatio).setScale(0, RoundingMode.HALF_UP);
+            BigDecimal feeAmount = discountedPrice.multiply(feeRatio).setScale(0, RoundingMode.HALF_UP);
+            ResolvedPlanningConfig cfg = configBundle.resolveFor(sku.skuId());
+            BigDecimal costPrice = cfg.costPrice();
+
+            if (costPrice == null) {
+                missingCostCount++;
+                items.add(new SkuMarginCheckItem(
+                        sku.skuId(), sku.skuCode(), sku.name(), basePrice, discountedPrice, feeAmount,
+                        null, null, null, "MISSING_COST_PRICE"
+                ));
+                continue;
+            }
+
+            BigDecimal netProfit = discountedPrice.subtract(feeAmount).subtract(costPrice).setScale(0, RoundingMode.HALF_UP);
+            BigDecimal netMarginPct = discountedPrice.compareTo(BigDecimal.ZERO) > 0
+                    ? netProfit.multiply(HUNDRED).divide(discountedPrice, 1, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO;
+
+            String status;
+            if (netProfit.compareTo(BigDecimal.ZERO) < 0) {
+                status = "LOSS_RISK";
+                lossRiskCount++;
+            } else if (netMarginPct.compareTo(LOW_MARGIN_THRESHOLD_PCT) < 0) {
+                status = "LOW_MARGIN";
+                lowMarginCount++;
+            } else {
+                status = "SAFE";
+            }
+
+            items.add(new SkuMarginCheckItem(
+                    sku.skuId(), sku.skuCode(), sku.name(), basePrice, discountedPrice, feeAmount,
+                    costPrice, netProfit, netMarginPct, status
+            ));
+        }
+
+        items.sort(Comparator.comparingInt((SkuMarginCheckItem i) -> switch (i.status()) {
+            case "LOSS_RISK" -> 0;
+            case "LOW_MARGIN" -> 1;
+            case "SAFE" -> 2;
+            default -> 3;
+        }).thenComparing(SkuMarginCheckItem::skuCode));
+
+        return new MarginGuardrailResponse(
+                discountPct,
+                feeEstimate.feeRatePct(),
+                feeEstimate.source(),
+                lossRiskCount,
+                lowMarginCount,
+                missingCostCount,
+                items
+        );
+    }
+
+    @Transactional(readOnly = true)
+    public FeeRateEstimate computeAveragePlatformFeeRate(Long tenantId) {
+        String sql = """
+                SELECT COALESCE(SUM(COALESCE(merchandise_value, 0)), 0) AS total_merch,
+                       COALESCE(SUM(COALESCE(platform_fees,
+                           COALESCE(commission_fee, 0) + COALESCE(service_fee, 0)
+                           + COALESCE(transaction_fee, 0) + COALESCE(tax_amount, 0))), 0) AS total_fees
+                FROM order_finance_snapshots
+                WHERE tenant_id = :tenantId
+                  AND merchandise_value > 0
+                """;
+        try {
+            List<FeeRateEstimate> rows = jdbc.query(sql, new MapSqlParameterSource("tenantId", tenantId), (rs, rowNum) -> {
+                BigDecimal merch = rs.getBigDecimal("total_merch");
+                BigDecimal fees = rs.getBigDecimal("total_fees");
+                if (merch != null && merch.compareTo(BigDecimal.ZERO) > 0 && fees != null && fees.compareTo(BigDecimal.ZERO) > 0) {
+                    BigDecimal pct = fees.multiply(HUNDRED).divide(merch, 1, RoundingMode.HALF_UP)
+                            .max(BigDecimal.ZERO)
+                            .min(new BigDecimal("50.0"));
+                    return new FeeRateEstimate(pct, "FINANCE_SNAPSHOTS");
+                }
+                return new FeeRateEstimate(DEFAULT_FEE_RATE_PCT, "SYSTEM_DEFAULT");
+            });
+            return rows.isEmpty() ? new FeeRateEstimate(DEFAULT_FEE_RATE_PCT, "SYSTEM_DEFAULT") : rows.get(0);
+        } catch (Exception ex) {
+            return new FeeRateEstimate(DEFAULT_FEE_RATE_PCT, "SYSTEM_DEFAULT");
+        }
+    }
+
+    public record FeeRateEstimate(BigDecimal feeRatePct, String source) {}
 
     private int loadAvailableHistoryDays(Long tenantId, LocalDate todayVn) {
         String sql = """

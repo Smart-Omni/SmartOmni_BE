@@ -2,6 +2,8 @@ package com.smartomni.ai.controller;
 
 import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse;
 import com.smartomni.ai.dto.advisor.GenerateSnapshotRequest;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.MarginCheckRequest;
 import com.smartomni.ai.dto.advisor.PlanningConfigDto;
 import com.smartomni.ai.dto.advisor.PlanningConfigsResponse;
 import com.smartomni.ai.dto.advisor.UpsertPlanningConfigRequest;
@@ -53,5 +55,10 @@ public class InventoryAdvisorController {
         return ApiResponse.success("Đã lưu tham số nhập hàng cho SKU",
                 inventoryAdvisorService.upsertSkuPlanningConfig(
                         TenantContext.getTenantId(), TenantContext.getCurrentUserId(), skuId, request));
+    }
+
+    @PostMapping("/margin-check")
+    public ApiResponse<MarginGuardrailResponse> checkPreSaleMargin(@RequestBody MarginCheckRequest request) {
+        return ApiResponse.success(inventoryAdvisorService.checkPreSaleMargin(TenantContext.getTenantId(), request));
     }
 }

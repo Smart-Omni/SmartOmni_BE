@@ -1,5 +1,7 @@
 package com.smartomni.ai.service;
 
+import com.smartomni.ai.client.MarketplacePromoInternalClient;
+import com.smartomni.ai.client.MarketplacePromoInternalClient.LivePromotionItem;
 import com.smartomni.ai.dto.calendar.CalendarDecisionRequest;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
@@ -54,16 +56,27 @@ public class SalesCalendarService {
 
     private final NamedParameterJdbcTemplate jdbc;
     private final PlatformCampaignCatalog catalog;
+    private final MarketplacePromoInternalClient promoInternalClient;
     private final Clock clock;
 
     @Autowired
-    public SalesCalendarService(NamedParameterJdbcTemplate jdbc, PlatformCampaignCatalog catalog) {
-        this(jdbc, catalog, Clock.systemUTC());
+    public SalesCalendarService(NamedParameterJdbcTemplate jdbc,
+                                PlatformCampaignCatalog catalog,
+                                MarketplacePromoInternalClient promoInternalClient) {
+        this(jdbc, catalog, promoInternalClient, Clock.systemUTC());
     }
 
     SalesCalendarService(NamedParameterJdbcTemplate jdbc, PlatformCampaignCatalog catalog, Clock clock) {
+        this(jdbc, catalog, null, clock);
+    }
+
+    SalesCalendarService(NamedParameterJdbcTemplate jdbc,
+                         PlatformCampaignCatalog catalog,
+                         MarketplacePromoInternalClient promoInternalClient,
+                         Clock clock) {
         this.jdbc = jdbc;
         this.catalog = catalog;
+        this.promoInternalClient = promoInternalClient;
         this.clock = clock;
     }
 
@@ -91,12 +104,66 @@ public class SalesCalendarService {
 
         List<CalendarEventItem> shopEvents = loadShopEvents(tenantId, monthStart, monthEnd, today);
         items.addAll(shopEvents);
+        items.addAll(loadLiveMarketplaceOverlay(tenantId, monthStart, monthEnd, today));
         items.sort(Comparator.comparing(CalendarEventItem::startDate)
-                .thenComparing(e -> "platform".equals(e.source()) ? 0 : 1)
+                .thenComparing(e -> "platform".equals(e.source()) ? 0 : ("shop".equals(e.source()) ? 1 : 2))
                 .thenComparing(CalendarEventItem::name));
 
         List<SeasonNote> notes = catalog.seasonNotes(year, month);
         return new CalendarMonthResponse(year, month, VN_ZONE.getId(), notes, items);
+    }
+
+    private List<CalendarEventItem> loadLiveMarketplaceOverlay(Long tenantId, LocalDate monthStart, LocalDate monthEnd, LocalDate today) {
+        if (promoInternalClient == null) {
+            return List.of();
+        }
+        List<LivePromotionItem> livePromos = promoInternalClient.fetchLivePromotions(tenantId);
+        if (livePromos == null || livePromos.isEmpty()) {
+            return List.of();
+        }
+        List<CalendarEventItem> out = new ArrayList<>();
+        for (LivePromotionItem p : livePromos) {
+            LocalDate s = p.startTime() != null ? p.startTime().atZone(VN_ZONE).toLocalDate() : today;
+            LocalDate e = p.endTime() != null ? p.endTime().atZone(VN_ZONE).toLocalDate() : s;
+            if (e.isBefore(s)) e = s;
+            if (e.isBefore(monthStart) || s.isAfter(monthEnd)) {
+                continue;
+            }
+            String kind = p.livestream()
+                    ? "Livestream sàn"
+                    : ("VOUCHER".equalsIgnoreCase(p.promoType()) || "COUPON".equalsIgnoreCase(p.promoType())
+                            ? "Voucher sàn"
+                            : "Khuyến mãi sàn");
+            StringBuilder details = new StringBuilder("Đồng bộ chỉ đọc từ sàn");
+            if (p.code() != null && !p.code().isBlank()) {
+                details.append(" · Mã: ").append(p.code());
+            }
+            if (p.usageQuantity() != null && p.usageQuantity() > 0) {
+                int used = p.currentUsage() != null ? p.currentUsage() : 0;
+                details.append(" · Đã dùng ").append(used).append("/").append(p.usageQuantity());
+            }
+            out.add(new CalendarEventItem(
+                    "live:" + p.externalKey(),
+                    null,
+                    null,
+                    "marketplace_live",
+                    p.name() != null && !p.name().isBlank() ? p.name() : kind,
+                    p.platform() != null ? p.platform() : "SHOPEE",
+                    kind,
+                    p.promoType(),
+                    s,
+                    e,
+                    p.discountPercent(),
+                    null,
+                    "ALL",
+                    List.of(),
+                    details.toString(),
+                    "JOIN",
+                    e.isBefore(today),
+                    !today.isBefore(s) && !today.isAfter(e)
+            ));
+        }
+        return out;
     }
 
     @Transactional
