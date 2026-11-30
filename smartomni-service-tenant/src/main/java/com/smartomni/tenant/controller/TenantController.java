@@ -7,14 +7,15 @@ import com.smartomni.tenant.dto.LockTenantRequest;
 import com.smartomni.tenant.dto.PublicTenantStorefrontResponse;
 import com.smartomni.tenant.dto.StorefrontConfigRequest;
 import com.smartomni.tenant.dto.SubdomainCheckResponse;
+import com.smartomni.tenant.dto.TenantAdminSummaryResponse;
 import com.smartomni.tenant.dto.TenantOnboardingRequest;
 import com.smartomni.tenant.dto.TenantProfileResponse;
-import com.smartomni.tenant.entity.Tenant;
 import com.smartomni.tenant.service.TenantService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 /**
@@ -56,23 +57,31 @@ public class TenantController {
         return ApiResponse.success("Cập nhật storefront thành công", tenantService.updateStorefront(tenantId, request));
     }
 
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
     @GetMapping
-    public ApiResponse<Page<Tenant>> listTenants(@RequestParam(required = false) String keyword, Pageable pageable) {
-        return ApiResponse.success(tenantService.searchTenants(keyword, pageable));
+    public ApiResponse<Page<TenantAdminSummaryResponse>> listTenants(
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) Long planId,
+            Pageable pageable) {
+        return ApiResponse.success(tenantService.searchTenantsForAdmin(keyword, status, planId, pageable));
     }
 
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
     @PostMapping("/{tenantId}/lock")
     public ApiResponse<Void> lock(@PathVariable Long tenantId, @Valid @RequestBody LockTenantRequest request) {
         tenantService.lockTenant(tenantId, request.getReason(), TenantContext.getCurrentUserId());
         return ApiResponse.success("Đã khóa Tenant", null);
     }
 
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
     @PostMapping("/{tenantId}/unlock")
     public ApiResponse<Void> unlock(@PathVariable Long tenantId) {
         tenantService.unlockTenant(tenantId);
         return ApiResponse.success("Đã mở khóa Tenant", null);
     }
 
+    @PreAuthorize("hasRole('SUPER_ADMIN')")
     @GetMapping("/{tenantId}/status")
     public ApiResponse<Boolean> isActive(@PathVariable Long tenantId) {
         return ApiResponse.success(tenantService.isTenantActive(tenantId));

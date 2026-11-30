@@ -41,6 +41,8 @@ logging:
 smartomni:
   jwt:
     secret: ${JWT_SECRET}
+  services:
+    auth-url: ${AUTH_SERVICE_URL:http://localhost:8081}
   tenant:
     base-domain: ${BASE_DOMAIN:smartomni.vn}
     supported-base-domains:

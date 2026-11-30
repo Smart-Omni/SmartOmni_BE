@@ -509,15 +509,13 @@ public class AuthServiceImpl implements AuthService {
         }
         log.info("Evicting all sessions and refresh tokens for tenant: {}", tenantId);
 
-        // 1. Ghi cờ auth:tenant_locked:<tenantId> lên Redis
+        // 1. Ghi cờ auth:tenant_locked:<tenantId> lên Redis không đặt TTL để tránh ghi đè trạng thái khóa vĩnh viễn từ tenant-service
         stringRedisTemplate.opsForValue().set(
                 AppConstants.REDIS_PREFIX_TENANT_LOCKED + tenantId,
-                "LOCKED",
-                24,
-                TimeUnit.HOURS
+                "LOCKED"
         );
 
-        // 2. Thu hồi toàn bộ Refresh Tokens của mọi người dùng thuộc Tenant đó
+        // 2. Thu hồi toàn bộ Refresh Tokens và trạng thái phiên truy cập của mọi người dùng thuộc Tenant đó
         setRlsContext("app.user_role", "super_admin");
         var users = userRepository.findByTenantId(tenantId);
         for (User user : users) {
@@ -526,6 +524,7 @@ public class AuthServiceImpl implements AuthService {
                 stringRedisTemplate.delete(REDIS_PREFIX_REFRESH + existingRefreshToken);
             }
             stringRedisTemplate.delete(REDIS_PREFIX_USER_REFRESH + user.getId());
+            stringRedisTemplate.delete(UserAccessState.key(user.getId()));
         }
         log.info("Successfully evicted sessions for {} users belonging to tenant: {}", users.size(), tenantId);
     }

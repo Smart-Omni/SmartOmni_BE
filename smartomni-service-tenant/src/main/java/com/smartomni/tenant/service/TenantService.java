@@ -2,6 +2,7 @@ package com.smartomni.tenant.service;
 
 import com.smartomni.tenant.dto.StorefrontConfigRequest;
 import com.smartomni.tenant.dto.SubdomainCheckResponse;
+import com.smartomni.tenant.dto.TenantAdminSummaryResponse;
 import com.smartomni.tenant.dto.TenantOnboardingRequest;
 import com.smartomni.tenant.dto.TenantProfileResponse;
 import com.smartomni.tenant.entity.Tenant;
@@ -28,6 +29,8 @@ public interface TenantService {
     TenantProfileResponse updateStorefront(Long tenantId, StorefrontConfigRequest request);
 
     Page<Tenant> searchTenants(String keyword, Pageable pageable);
+
+    Page<TenantAdminSummaryResponse> searchTenantsForAdmin(String keyword, String status, Long planId, Pageable pageable);
 
     void lockTenant(Long tenantId, String reason, Long lockedByUserId);
 
