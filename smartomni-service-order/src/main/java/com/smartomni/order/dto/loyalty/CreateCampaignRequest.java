@@ -37,6 +37,9 @@ public class CreateCampaignRequest {
     @Min(value = 1, message = "requiredPoints must be >= 1")
     private Long requiredPoints;
 
+    private BigDecimal minOrderAmount;
+    private BigDecimal maxDiscountAmount;
+
     private String provisioningMode;
     private String externalCouponId;
     /** TikTok: exact title of the Seller Center code batch the campaign hands codes from. */

@@ -502,7 +502,7 @@ public class ShopHealthInsightsService {
         if (r.contains("DAMAG") || r.contains("DEFECT") || r.contains("DMG") || r.contains("BROKEN")) {
             return "Sản phẩm lỗi / hư hỏng";
         }
-        if (r.contains("DESCRIPT") || r.contains("DIFFERENT") || r.contains("COUNTERFEIT") || r.contains("FAKE")) {
+        if (r.contains("DESCRIPT") || r.contains("DESCRIB") || r.contains("DIFFERENT") || r.contains("COUNTERFEIT") || r.contains("FAKE")) {
             return "Không đúng mô tả";
         }
         if (r.contains("WRONG") || r.contains("MISSING") || r.contains("INCOMPLETE") || r.contains("NOT_RECEIPT")) {

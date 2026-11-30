@@ -131,12 +131,33 @@ class LoyaltyClaimServiceTest {
     }
 
     @Test
-    void shopeeClaimsNeverAskTiktok() {
+    void shopeeClaimsAskShopeeAndNeverAskTiktok() {
         ClaimPointsRequest shopee = ClaimPointsRequest.builder().platformOrderId("2611SHOPEE").platform("shopee").build();
-        when(customers.claimOrderPoints(10L, 1L, shopee)).thenThrow(error("ORDER_NOT_FOUND"));
+        when(customers.claimOrderPoints(10L, 1L, shopee))
+                .thenThrow(error("ORDER_NOT_FOUND"))
+                .thenReturn(claimed);
+        when(tiktok.refreshShopee(1L, "2611SHOPEE"))
+                .thenReturn(new TiktokOrderRefreshClient.Result(TiktokOrderRefreshClient.Outcome.FOUND, "COMPLETED"));
 
-        assertThatThrownBy(() -> service.claim(10L, 1L, shopee)).isInstanceOf(BusinessException.class);
+        assertThat(service.claim(10L, 1L, shopee)).isSameAs(claimed);
         verify(tiktok, never()).refresh(anyLong(), anyString());
+        verify(tiktok).refreshShopee(1L, "2611SHOPEE");
+    }
+
+    @Test
+    void autoDetectFallsBackToShopeeWhenTiktokDoesNotHaveTheOrder() {
+        ClaimPointsRequest auto = ClaimPointsRequest.builder().platformOrderId("2611SP999").build();
+        when(customers.claimOrderPoints(10L, 1L, auto))
+                .thenThrow(error("ORDER_NOT_FOUND"))
+                .thenReturn(claimed);
+        when(tiktok.refresh(1L, "2611SP999"))
+                .thenReturn(new TiktokOrderRefreshClient.Result(TiktokOrderRefreshClient.Outcome.NOT_FOUND, null));
+        when(tiktok.refreshShopee(1L, "2611SP999"))
+                .thenReturn(new TiktokOrderRefreshClient.Result(TiktokOrderRefreshClient.Outcome.FOUND, "COMPLETED"));
+
+        assertThat(service.claim(10L, 1L, auto)).isSameAs(claimed);
+        verify(tiktok).refresh(1L, "2611SP999");
+        verify(tiktok).refreshShopee(1L, "2611SP999");
     }
 
     @Test

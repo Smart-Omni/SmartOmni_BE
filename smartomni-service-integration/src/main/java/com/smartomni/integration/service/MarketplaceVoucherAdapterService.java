@@ -154,12 +154,16 @@ public class MarketplaceVoucherAdapterService {
             return failed("Shopee loyalty vouchers use api mode (SmartOmni creates each voucher on Shopee)");
         }
         if (!hasText(req.getRequestKey()) || req.getDiscountPercent() == null
-                || req.getDiscountPercent().signum() <= 0 || req.getDiscountPercent().compareTo(BigDecimal.valueOf(100)) > 0) {
-            return failed("Shopee voucher needs a requestKey and a discount percent between 1 and 100");
+                || req.getDiscountPercent().signum() <= 0 || req.getDiscountPercent().compareTo(BigDecimal.valueOf(100)) > 0
+                || req.getDiscountPercent().stripTrailingZeros().scale() > 0) {
+            return failed("Shopee voucher needs a requestKey and a whole-number discount percent between 1 and 100");
         }
         long start = Instant.now().getEpochSecond();
         long end = start + SHOPEE_VOUCHER_VALIDITY.toSeconds();
-        if (req.getEndsAt() != null && req.getEndsAt().getEpochSecond() > start) {
+        if (req.getEndsAt() != null) {
+            if (req.getEndsAt().getEpochSecond() <= start) {
+                return failed("Campaign has already ended; cannot create Shopee voucher");
+            }
             end = Math.min(end, req.getEndsAt().getEpochSecond());
         }
         String name = shopeeVoucherName(req);
@@ -168,7 +172,7 @@ public class MarketplaceVoucherAdapterService {
                 String code = shopeeVoucherCode(req.getRequestKey(), attempt);
                 try {
                     long voucherId = shopeeVoucherClient.addPercentVoucher(connection.getId(), name, code,
-                            req.getDiscountPercent(), start, end);
+                            req.getDiscountPercent(), req.getMinOrderAmount(), req.getMaxDiscountAmount(), start, end);
                     return issued(String.valueOf(voucherId), code);
                 } catch (ShopeeApiException e) {
                     if (!SHOPEE_DUPLICATE_CODE.equalsIgnoreCase(e.getErrorCode())) {

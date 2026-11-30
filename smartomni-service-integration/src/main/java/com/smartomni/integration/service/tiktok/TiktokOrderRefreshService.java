@@ -6,8 +6,9 @@ import com.smartomni.integration.client.tiktok.TiktokOrderClient;
 import com.smartomni.integration.dto.tiktok.TiktokOrderDetailResponse;
 import com.smartomni.integration.entity.MarketplaceConnection;
 import com.smartomni.integration.service.catalog.TiktokTenantConnections;
-import lombok.RequiredArgsConstructor;
+import com.smartomni.integration.service.finance.MarketplaceFinanceSyncService;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.util.LinkedHashMap;
@@ -19,13 +20,33 @@ import java.util.Map;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class TiktokOrderRefreshService {
 
     private final TiktokTenantConnections connections;
     private final TiktokOrderClient orderClient;
     private final TiktokTrackingEnricher trackingEnricher;
     private final TiktokOrderIngestionService ingestionService;
+    private final MarketplaceFinanceSyncService financeSyncService;
+
+    public TiktokOrderRefreshService(TiktokTenantConnections connections,
+                                     TiktokOrderClient orderClient,
+                                     TiktokTrackingEnricher trackingEnricher,
+                                     TiktokOrderIngestionService ingestionService) {
+        this(connections, orderClient, trackingEnricher, ingestionService, null);
+    }
+
+    @Autowired
+    public TiktokOrderRefreshService(TiktokTenantConnections connections,
+                                     TiktokOrderClient orderClient,
+                                     TiktokTrackingEnricher trackingEnricher,
+                                     TiktokOrderIngestionService ingestionService,
+                                     @Autowired(required = false) MarketplaceFinanceSyncService financeSyncService) {
+        this.connections = connections;
+        this.orderClient = orderClient;
+        this.trackingEnricher = trackingEnricher;
+        this.ingestionService = ingestionService;
+        this.financeSyncService = financeSyncService;
+    }
 
     /** {@code outcome}: FOUND (with {@code orderStatus}), NOT_FOUND, NOT_CONNECTED or UNAVAILABLE. */
     public Map<String, String> refresh(Long tenantId, String platformOrderId) {
@@ -53,7 +74,10 @@ public class TiktokOrderRefreshService {
         }
         try {
             trackingEnricher.enrich(connection, order);
-            ingestionService.ingestOrder(tenantId, order, TiktokOrderIngestionService.SOURCE_POLLING);
+            ingestionService.ingestOrder(tenantId, connection.getId(), order, TiktokOrderIngestionService.SOURCE_POLLING);
+            if (financeSyncService != null) {
+                financeSyncService.syncTiktokOrderFinance(connection, order.getOrderId());
+            }
         } catch (RuntimeException e) {
             log.warn("Could not ingest refreshed TikTok order tenant={} order={}: {}", tenantId, platformOrderId, e.getMessage());
             return result("UNAVAILABLE", order.getOrderStatus());

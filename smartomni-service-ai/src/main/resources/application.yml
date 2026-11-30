@@ -43,6 +43,13 @@ smartomni:
       - localhost
   ai-python-service:
     base-url: ${PYTHON_AI_BASE_URL:http://localhost:8000}
+  gemini:
+    api-key: ${GEMINI_API_KEY:}
+    model: ${GEMINI_MODEL:gemini-3.5-flash-lite}
+    base-url: ${GEMINI_BASE_URL:https://generativelanguage.googleapis.com}
+    timeout-seconds: 30
+    temperature: 0.25
+    max-output-tokens: 1200
 
 logging:
   level:

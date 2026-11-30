@@ -10,9 +10,10 @@ import com.smartomni.integration.dto.tiktok.TiktokOrderDetailResponse;
 import com.smartomni.integration.dto.tiktok.TiktokWebhookPayload;
 import com.smartomni.integration.entity.MarketplaceConnection;
 import com.smartomni.integration.service.catalog.CatalogMappingService;
-import lombok.RequiredArgsConstructor;
+import com.smartomni.integration.service.finance.MarketplaceFinanceSyncService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
@@ -31,7 +32,6 @@ import java.util.stream.Stream;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class TiktokOrderIngestionService {
 
     public static final String ORDER_EXCHANGE = "smartomni.order.exchange";
@@ -46,6 +46,27 @@ public class TiktokOrderIngestionService {
     private final RabbitTemplate rabbitTemplate;
     private final ObjectMapper objectMapper;
     private final TiktokOrderClient orderClient;
+    private final MarketplaceFinanceSyncService financeSyncService;
+
+    public TiktokOrderIngestionService(CatalogMappingService catalogMappingService,
+                                       RabbitTemplate rabbitTemplate,
+                                       ObjectMapper objectMapper,
+                                       TiktokOrderClient orderClient) {
+        this(catalogMappingService, rabbitTemplate, objectMapper, orderClient, null);
+    }
+
+    @Autowired
+    public TiktokOrderIngestionService(CatalogMappingService catalogMappingService,
+                                       RabbitTemplate rabbitTemplate,
+                                       ObjectMapper objectMapper,
+                                       TiktokOrderClient orderClient,
+                                       @Autowired(required = false) MarketplaceFinanceSyncService financeSyncService) {
+        this.catalogMappingService = catalogMappingService;
+        this.rabbitTemplate = rabbitTemplate;
+        this.objectMapper = objectMapper;
+        this.orderClient = orderClient;
+        this.financeSyncService = financeSyncService;
+    }
 
     /**
      * Handles an {@code ORDER_STATUS_CHANGE} webhook. The event only carries the order id and status, so the full
@@ -70,7 +91,11 @@ public class TiktokOrderIngestionService {
             throw new BusinessException("TikTok did not return order " + orderId + " yet",
                     HttpStatus.SERVICE_UNAVAILABLE, "TIKTOK_ORDER_NOT_READY");
         }
-        return ingestOrder(tenantId, connection.getId(), detail, null);
+        WebhookOrderPayload payload = ingestOrder(tenantId, connection.getId(), detail, null);
+        if (financeSyncService != null) {
+            financeSyncService.syncTiktokOrderFinance(connection, detail.getOrderId());
+        }
+        return payload;
     }
 
     /**
@@ -268,12 +293,15 @@ public class TiktokOrderIngestionService {
                 .trackingNumber(order.getTrackingNumber())
                 .shippingProvider(order.getShippingProvider())
                 .platformUpdateTime(epochSeconds(order.getUpdateTime()))
+                .slaDeadlineEpochSec(epochSeconds(order.getRtsSlaTime()))
                 .reconciliationReason(unmappedSku ? RECONCILIATION_SKU_UNMAPPED : null)
                 .source(source)
                 .platformRtsTime(epochSeconds(order.getRtsTime()))
                 .platformCollectionTime(epochSeconds(order.getCollectionTime()))
                 .platformDeliveryTime(epochSeconds(order.getDeliveryTime()))
                 .platformCancelTime(epochSeconds(order.getCancelTime()))
+                .cancelBy(normalizeCancelBy(firstNonBlank(order.getCancellationInitiator(), order.getCancelUser())))
+                .cancelReason(blankToNull(order.getCancelReason()))
                 .items(items)
                 .build();
 
@@ -323,6 +351,23 @@ public class TiktokOrderIngestionService {
             return null;
         }
         return value > 100_000_000_000L ? value / 1000 : value;
+    }
+
+    private static String normalizeCancelBy(String cancelBy) {
+        if (cancelBy == null || cancelBy.isBlank()) {
+            return null;
+        }
+        return cancelBy.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        if (a != null && !a.isBlank()) return a.trim();
+        if (b != null && !b.isBlank()) return b.trim();
+        return null;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     private String buildShippingAddress(TiktokOrderDetailResponse.RecipientAddress addr) {

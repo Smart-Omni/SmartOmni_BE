@@ -17,6 +17,8 @@ public class IntegrationIssueVoucherRequest {
     private String requestKey;
     private String title;
     private BigDecimal discountPercent;
+    private BigDecimal minOrderAmount;
+    private BigDecimal maxDiscountAmount;
     private String provisioningMode;
     private String externalCouponId;
     private String batchTitle;

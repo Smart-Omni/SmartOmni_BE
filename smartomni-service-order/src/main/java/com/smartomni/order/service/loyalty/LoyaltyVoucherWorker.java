@@ -7,6 +7,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Async;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -35,6 +36,40 @@ public class LoyaltyVoucherWorker {
         processPendingRequest(tenantId, requestId);
     }
 
+    /**
+     * Periodically retries loyalty reward requests stuck in {@code pending} (for example after a transient
+     * marketplace timeout or service restart). Provisioning is idempotent on {@code request_key}.
+     */
+    @Scheduled(fixedDelayString = "${smartomni.loyalty.pending-reconcile-delay-ms:60000}",
+            initialDelayString = "${smartomni.loyalty.pending-reconcile-initial-delay-ms:60000}")
+    public int reconcilePendingRequests() {
+        List<PendingTarget> pending;
+        try (var scope = TenantContext.openScope(null, "SUPER_ADMIN", null)) {
+            pending = transactionTemplate.execute(status -> jdbcTemplate.query(
+                    "SELECT tenant_id, id FROM loyalty_reward_requests "
+                            + "WHERE status = 'pending' AND requested_at <= now() - interval '30 seconds' "
+                            + "ORDER BY requested_at ASC, id ASC LIMIT 50",
+                    (rs, rowNum) -> new PendingTarget(rs.getLong("tenant_id"), rs.getLong("id"))));
+        } catch (Exception ex) {
+            log.warn("Could not scan pending loyalty reward requests: {}", ex.getMessage());
+            return 0;
+        }
+        if (pending == null || pending.isEmpty()) {
+            return 0;
+        }
+        int processed = 0;
+        for (PendingTarget target : pending) {
+            try {
+                processPendingRequest(target.tenantId(), target.requestId());
+                processed++;
+            } catch (Exception ex) {
+                log.warn("Reconciliation failed for tenantId={}, requestId={}: {}",
+                        target.tenantId(), target.requestId(), ex.getMessage());
+            }
+        }
+        return processed;
+    }
+
     public void processPendingRequest(Long tenantId, Long requestId) {
         if (tenantId == null || requestId == null) {
             return;
@@ -54,6 +89,8 @@ public class LoyaltyVoucherWorker {
                             .requestKey(row.requestKey())
                             .title(row.campaignName())
                             .discountPercent(row.discountPercent())
+                            .minOrderAmount(row.minOrderAmount())
+                            .maxDiscountAmount(row.maxDiscountAmount())
                             .provisioningMode(row.provisioningMode())
                             .externalCouponId(row.externalCouponId())
                             .batchTitle(row.tiktokBatchTitle())
@@ -113,6 +150,7 @@ public class LoyaltyVoucherWorker {
         List<PendingRewardRow> rows = jdbcTemplate.query(
                 "SELECT r.id, r.customer_id, r.request_key::text AS request_key, "
                         + "c.connection_id, c.name AS campaign_name, c.discount_percent, "
+                        + "c.min_order_amount, c.max_discount_amount, "
                         + "c.provisioning_mode, c.external_coupon_id, c.tiktok_batch_title, c.starts_at, c.ends_at "
                         + "FROM loyalty_reward_requests r "
                         + "JOIN loyalty_reward_campaigns c ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id "
@@ -124,6 +162,8 @@ public class LoyaltyVoucherWorker {
                         rs.getLong("connection_id"),
                         rs.getString("campaign_name"),
                         rs.getBigDecimal("discount_percent"),
+                        rs.getBigDecimal("min_order_amount"),
+                        rs.getBigDecimal("max_discount_amount"),
                         rs.getString("provisioning_mode"),
                         rs.getString("external_coupon_id"),
                         rs.getString("tiktok_batch_title"),
@@ -141,6 +181,9 @@ public class LoyaltyVoucherWorker {
         return s == null ? "" : s.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
+    private record PendingTarget(Long tenantId, Long requestId) {
+    }
+
     private record PendingRewardRow(
             Long requestId,
             Long customerId,
@@ -148,6 +191,8 @@ public class LoyaltyVoucherWorker {
             Long connectionId,
             String campaignName,
             BigDecimal discountPercent,
+            BigDecimal minOrderAmount,
+            BigDecimal maxDiscountAmount,
             String provisioningMode,
             String externalCouponId,
             String tiktokBatchTitle,

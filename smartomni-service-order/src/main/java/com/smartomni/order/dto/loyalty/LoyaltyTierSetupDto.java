@@ -34,6 +34,10 @@ public class LoyaltyTierSetupDto {
         private String name;
         private Long requiredPoints;
         private BigDecimal discountPercent;
+        /** Shopee: optional minimum order spend (VND) forwarded to min_basket_price. */
+        private BigDecimal minOrderAmount;
+        /** Shopee: optional maximum discount cap (VND) forwarded to max_price. */
+        private BigDecimal maxDiscountAmount;
         /** TikTok: exact title of the linked Seller Center code batch. */
         private String tiktokBatchTitle;
         private Integer quantity;

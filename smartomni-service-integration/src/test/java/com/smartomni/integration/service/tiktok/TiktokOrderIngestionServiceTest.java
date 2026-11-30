@@ -363,4 +363,49 @@ class TiktokOrderIngestionServiceTest {
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getHttpStatus());
         assertEquals("QUEUE_PUBLISH_FAILED", exception.getErrorCode());
     }
+
+    @Test
+    @DisplayName("Map cancellation_initiator (fallback cancel_user) và cancel_reason sang WebhookOrderPayload")
+    void ingestOrder_mapsCancellationInitiatorAndCancelReason() {
+        TiktokOrderDetailResponse orderWithInitiator = TiktokOrderDetailResponse.builder()
+                .orderId(ORDER_ID)
+                .orderStatus("CANCELLED")
+                .createTime(CREATE_TIME)
+                .cancellationInitiator("buyer")
+                .cancelUser("system")
+                .cancelReason("CHANGED_MIND")
+                .build();
+
+        WebhookOrderPayload payloadWithInitiator = ingestionService.ingestOrder(TENANT_ID, orderWithInitiator);
+        assertEquals("BUYER", payloadWithInitiator.getCancelBy());
+        assertEquals("CHANGED_MIND", payloadWithInitiator.getCancelReason());
+
+        TiktokOrderDetailResponse orderWithCancelUserFallback = TiktokOrderDetailResponse.builder()
+                .orderId(ORDER_ID)
+                .orderStatus("CANCELLED")
+                .createTime(CREATE_TIME)
+                .cancellationInitiator(null)
+                .cancelUser("seller")
+                .cancelReason("OUT_OF_STOCK")
+                .build();
+
+        WebhookOrderPayload payloadWithFallback = ingestionService.ingestOrder(TENANT_ID, orderWithCancelUserFallback);
+        assertEquals("SELLER", payloadWithFallback.getCancelBy());
+        assertEquals("OUT_OF_STOCK", payloadWithFallback.getCancelReason());
+    }
+
+    @Test
+    @DisplayName("Map rts_sla_time sang slaDeadlineEpochSec trên WebhookOrderPayload")
+    void ingestOrder_mapsRtsSlaTime() {
+        long rtsSlaEpoch = CREATE_TIME + 48 * 3600L;
+        TiktokOrderDetailResponse order = TiktokOrderDetailResponse.builder()
+                .orderId(ORDER_ID)
+                .orderStatus("AWAITING_SHIPMENT")
+                .createTime(CREATE_TIME)
+                .rtsSlaTime(rtsSlaEpoch)
+                .build();
+
+        WebhookOrderPayload payload = ingestionService.ingestOrder(TENANT_ID, order);
+        assertEquals(rtsSlaEpoch, payload.getSlaDeadlineEpochSec());
+    }
 }

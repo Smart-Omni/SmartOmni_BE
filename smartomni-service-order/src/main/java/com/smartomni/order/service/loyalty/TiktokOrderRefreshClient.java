@@ -49,12 +49,20 @@ public class TiktokOrderRefreshClient {
     }
 
     public Result refresh(Long tenantId, String platformOrderId) {
+        return refreshPath(tenantId, "/internal/integrations/orders/tiktok/refresh", "TikTok", platformOrderId);
+    }
+
+    public Result refreshShopee(Long tenantId, String platformOrderId) {
+        return refreshPath(tenantId, "/internal/integrations/orders/shopee/refresh", "Shopee", platformOrderId);
+    }
+
+    private Result refreshPath(Long tenantId, String path, String label, String platformOrderId) {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         headers.setBearerAuth(jwtTokenProvider.generateToken(0L, "INTERNAL_SERVICE", tenantId));
         try {
             ResponseEntity<ApiResponse<Map<String, String>>> response = restTemplate.exchange(
-                    integrationBaseUrl + "/internal/integrations/orders/tiktok/refresh",
+                    integrationBaseUrl + path,
                     HttpMethod.POST,
                     new HttpEntity<>(Map.of("platformOrderId", platformOrderId), headers),
                     new ParameterizedTypeReference<>() {
@@ -65,7 +73,7 @@ public class TiktokOrderRefreshClient {
             }
             return new Result(Outcome.valueOf(data.get("outcome")), data.get("orderStatus"));
         } catch (Exception ex) {
-            log.warn("TikTok order refresh failed for tenantId={}, order={}: {}", tenantId, platformOrderId, ex.getMessage());
+            log.warn("{} order refresh failed for tenantId={}, order={}: {}", label, tenantId, platformOrderId, ex.getMessage());
             return new Result(Outcome.UNAVAILABLE, null);
         }
     }

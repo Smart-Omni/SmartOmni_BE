@@ -272,6 +272,9 @@ services:
       SPRING_DATA_REDIS_HOST: redis
       PYTHON_AI_BASE_URL: ${PYTHON_AI_BASE_URL:-http://host.docker.internal:8000}
       SMARTOMNI_SERVICES_INTEGRATION_URL: http://integration-service:8086
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}
     networks:
       - smartomni-net
 

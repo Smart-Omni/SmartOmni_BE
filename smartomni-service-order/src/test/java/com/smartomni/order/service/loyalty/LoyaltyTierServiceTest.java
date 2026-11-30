@@ -105,6 +105,21 @@ class LoyaltyTierServiceTest {
         assertThat(LoyaltyTierService.modeFor("tiktok_shop")).isEqualTo("import");
     }
 
+    @Test
+    void shopeeTiersPreserveOptionalMinSpendAndMaxDiscount() {
+        LoyaltyTierSetupDto.Tier withLimits = LoyaltyTierSetupDto.Tier.builder()
+                .name("Gold").requiredPoints(500L).discountPercent(new BigDecimal("10"))
+                .minOrderAmount(new BigDecimal("200000")).maxDiscountAmount(new BigDecimal("50000")).build();
+        List<LoyaltyTierSetupDto.Tier> clean = LoyaltyTierService.validate(List.of(withLimits), "shopee");
+        assertThat(clean.get(0).getMinOrderAmount()).isEqualByComparingTo("200000");
+        assertThat(clean.get(0).getMaxDiscountAmount()).isEqualByComparingTo("50000");
+
+        LoyaltyTierSetupDto.Tier negMin = withLimits.toBuilder().minOrderAmount(new BigDecimal("-1")).build();
+        assertInvalid(List.of(negMin), "shopee");
+        LoyaltyTierSetupDto.Tier negMax = withLimits.toBuilder().maxDiscountAmount(new BigDecimal("-1")).build();
+        assertInvalid(List.of(negMax), "shopee");
+    }
+
     private static void assertInvalid(List<LoyaltyTierSetupDto.Tier> tiers, String platform) {
         assertThatThrownBy(() -> LoyaltyTierService.validate(tiers, platform))
                 .isInstanceOf(BusinessException.class)

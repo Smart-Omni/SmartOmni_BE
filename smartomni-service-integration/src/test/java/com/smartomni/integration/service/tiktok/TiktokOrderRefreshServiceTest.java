@@ -50,7 +50,18 @@ class TiktokOrderRefreshServiceTest {
 
         assertThat(service.refresh(1L, " 576 ")).containsEntry("outcome", "FOUND").containsEntry("orderStatus", "COMPLETED");
         verify(enricher).enrich(connection, completed);
-        verify(ingestion).ingestOrder(1L, completed, TiktokOrderIngestionService.SOURCE_POLLING);
+        verify(ingestion).ingestOrder(1L, 7L, completed, TiktokOrderIngestionService.SOURCE_POLLING);
+    }
+
+    @Test
+    void foundOrderAlsoSyncsFinanceSnapshotWhenConfigured() {
+        var financeSync = mock(com.smartomni.integration.service.finance.MarketplaceFinanceSyncService.class);
+        TiktokOrderRefreshService wired = new TiktokOrderRefreshService(connections, orders, enricher, ingestion, financeSync);
+        TiktokOrderDetailResponse completed = order("576", "COMPLETED");
+        when(orders.getOrderDetail(7L, "576")).thenReturn(completed);
+
+        assertThat(wired.refresh(1L, "576")).containsEntry("outcome", "FOUND");
+        verify(financeSync).syncTiktokOrderFinance(connection, "576");
     }
 
     @Test

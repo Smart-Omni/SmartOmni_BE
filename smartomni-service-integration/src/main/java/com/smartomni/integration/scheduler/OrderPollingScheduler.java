@@ -7,11 +7,12 @@ import com.smartomni.integration.dto.tiktok.OrderSearchResponse;
 import com.smartomni.integration.dto.tiktok.TiktokOrderDetailResponse;
 import com.smartomni.integration.entity.MarketplaceConnection;
 import com.smartomni.integration.repository.MarketplaceConnectionRepository;
+import com.smartomni.integration.service.finance.MarketplaceFinanceSyncService;
 import com.smartomni.integration.service.tiktok.TiktokOrderIngestionService;
 import com.smartomni.integration.service.tiktok.TiktokSyncCheckpointStore;
 import com.smartomni.integration.service.tiktok.TiktokTrackingEnricher;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -29,7 +30,6 @@ import java.util.List;
  */
 @Slf4j
 @Component
-@RequiredArgsConstructor
 public class OrderPollingScheduler {
 
     public static final int DEFAULT_LOOKBACK_MINUTES = 30;
@@ -42,6 +42,33 @@ public class OrderPollingScheduler {
     private final TransactionTemplate transactionTemplate;
     private final TiktokSyncCheckpointStore checkpoints;
     private final TiktokTrackingEnricher trackingEnricher;
+    private final MarketplaceFinanceSyncService financeSyncService;
+
+    public OrderPollingScheduler(MarketplaceConnectionRepository connectionRepository,
+                                 TiktokOrderClient tiktokOrderClient,
+                                 TiktokOrderIngestionService ingestionService,
+                                 TransactionTemplate transactionTemplate,
+                                 TiktokSyncCheckpointStore checkpoints,
+                                 TiktokTrackingEnricher trackingEnricher) {
+        this(connectionRepository, tiktokOrderClient, ingestionService, transactionTemplate, checkpoints, trackingEnricher, null);
+    }
+
+    @Autowired
+    public OrderPollingScheduler(MarketplaceConnectionRepository connectionRepository,
+                                 TiktokOrderClient tiktokOrderClient,
+                                 TiktokOrderIngestionService ingestionService,
+                                 TransactionTemplate transactionTemplate,
+                                 TiktokSyncCheckpointStore checkpoints,
+                                 TiktokTrackingEnricher trackingEnricher,
+                                 @Autowired(required = false) MarketplaceFinanceSyncService financeSyncService) {
+        this.connectionRepository = connectionRepository;
+        this.tiktokOrderClient = tiktokOrderClient;
+        this.ingestionService = ingestionService;
+        this.transactionTemplate = transactionTemplate;
+        this.checkpoints = checkpoints;
+        this.trackingEnricher = trackingEnricher;
+        this.financeSyncService = financeSyncService;
+    }
 
     /**
      * Seconds re-read before the checkpoint on every run. update_time comes from the platform clock and a platform
@@ -154,8 +181,11 @@ public class OrderPollingScheduler {
                     for (TiktokOrderDetailResponse order : response.getOrders()) {
                         try {
                             trackingEnricher.enrich(connection, order);
-                            ingestionService.ingestOrder(connection.getTenantId(), order,
+                            ingestionService.ingestOrder(connection.getTenantId(), connection.getId(), order,
                                     TiktokOrderIngestionService.SOURCE_POLLING);
+                            if (financeSyncService != null) {
+                                financeSyncService.syncTiktokOrderFinance(connection, order.getOrderId());
+                            }
                             connectionSyncedCount++;
                         } catch (Exception ex) {
                             windowComplete = false;

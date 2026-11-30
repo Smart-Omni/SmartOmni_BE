@@ -15,6 +15,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+import com.smartomni.common.dto.ApiResponse;
 
 import java.util.List;
 
@@ -42,7 +45,8 @@ class AiSubscriptionAccessTest {
 
         mockMvc = MockMvcBuilders.standaloneSetup(
                         new DemandForecastController(demandForecastService),
-                        new RecommendationController(recommendationService))
+                        new RecommendationController(recommendationService),
+                        new StubAdvisorAndCalendarController())
                 .addInterceptors(interceptor)
                 .addFilters(filter)
                 .setControllerAdvice(new GlobalExceptionHandler())
@@ -114,6 +118,55 @@ class AiSubscriptionAccessTest {
         mockMvc.perform(get("/api/v1/ai/recommendations/100"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true));
+
+        mockMvc.perform(get("/api/v1/ai/advisor/snapshots/latest"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+    }
+
+    @Test
+    @DisplayName("Gói FREE bị chặn 403 Forbidden khi gọi /api/v1/ai/advisor/**")
+    void testAdvisor_FreePlan_Returns403() throws Exception {
+        TenantContext.setTenantId(1L);
+        TenantContext.setSubscriptionPlan("FREE");
+
+        mockMvc.perform(get("/api/v1/ai/advisor/snapshots/latest"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value("FEATURE_NOT_AVAILABLE"));
+    }
+
+    @Test
+    @DisplayName("Gói FREE được phép truy cập /api/v1/ai/calendar/** (Lịch sale & sự kiện)")
+    void testCalendar_FreePlan_AllowedByPlanFilter() throws Exception {
+        TenantContext.setTenantId(1L);
+        TenantContext.setSubscriptionPlan("FREE");
+
+        // Verify filter does not block calendar path (standaloneSetup applies interceptor to all controllers,
+        // so test the filter directly with a calendar-only standalone setup without the path-unfiltered interceptor)
+        AiSubscriptionGuard guard = new AiSubscriptionGuard(new TenantPlanResolver((javax.sql.DataSource) null));
+        AiSubscriptionPlanFilter filter = new AiSubscriptionPlanFilter(guard, new ObjectMapper().findAndRegisterModules());
+        MockMvc calendarMvc = MockMvcBuilders.standaloneSetup(new StubAdvisorAndCalendarController())
+                .addFilters(filter)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+
+        calendarMvc.perform(get("/api/v1/ai/calendar/month"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true));
+    }
+
+    @RestController
+    static class StubAdvisorAndCalendarController {
+        @GetMapping("/api/v1/ai/advisor/snapshots/latest")
+        public ApiResponse<String> advisorLatest() {
+            return ApiResponse.success("ok");
+        }
+
+        @GetMapping("/api/v1/ai/calendar/month")
+        public ApiResponse<String> calendarMonth() {
+            return ApiResponse.success("ok");
+        }
     }
 }
 

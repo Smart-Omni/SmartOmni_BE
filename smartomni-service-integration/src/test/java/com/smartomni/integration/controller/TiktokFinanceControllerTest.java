@@ -5,13 +5,18 @@ import com.smartomni.common.dto.ApiResponse;
 import com.smartomni.common.exception.GlobalExceptionHandler;
 import com.smartomni.integration.client.tiktok.TiktokApiException;
 import com.smartomni.integration.client.tiktok.TiktokFinanceClient;
+import com.smartomni.integration.client.tiktok.TiktokFinanceClient.OrderStatementTransaction;
 import com.smartomni.integration.client.tiktok.TiktokFinanceClient.SettlementTotals;
+import com.smartomni.integration.client.tiktok.TiktokFinanceClient.StatementListResult;
+import com.smartomni.integration.client.tiktok.TiktokFinanceClient.StatementSummary;
 import com.smartomni.integration.client.tiktok.TiktokFinanceClient.TiktokEscrowDetail;
 import com.smartomni.integration.client.tiktok.TiktokFinanceClient.TiktokSettlementListResult;
 import com.smartomni.integration.client.tiktok.TiktokFinanceClient.TiktokSettlementSummary;
 import com.smartomni.integration.entity.MarketplaceConnection;
 import com.smartomni.integration.exception.TiktokApiExceptionHandler;
 import com.smartomni.integration.service.catalog.TiktokTenantConnections;
+import com.smartomni.integration.service.finance.MarketplaceFinanceSyncService;
+import com.smartomni.integration.service.finance.MarketplaceFinanceSyncService.TiktokFinanceSyncSummary;
 import com.smartomni.integration.service.tiktok.TiktokFinanceEstimateService;
 import com.smartomni.integration.service.tiktok.TiktokShopApiExecutor;
 import org.junit.jupiter.api.BeforeEach;
@@ -55,8 +60,10 @@ class TiktokFinanceControllerTest {
     }
 
     @Test
-    @DisplayName("settlements are an estimate from completed orders, flagged estimated with its source")
+    @DisplayName("settlements fall back to order estimate when live statement API returns 403/404")
     void getSettlements_IsAnEstimate() {
+        when(financeClient.getStatements(77L, 1700000000L, 1700086400L, 20, null))
+                .thenThrow(new TiktokApiException("missing_scope", 403, -1, "req-1", false));
         TiktokSettlementListResult result = new TiktokSettlementListResult(
                 List.of(new TiktokSettlementSummary("ORD-1", 1800000000L, new BigDecimal("250000"), "VND", "ESTIMATED", null)),
                 null, 1, true, TiktokFinanceClient.SOURCE_ESTIMATED,
@@ -72,16 +79,37 @@ class TiktokFinanceControllerTest {
         assertTrue(data.estimated());
         assertEquals("ESTIMATED_FROM_ORDERS", data.source());
         assertEquals(new BigDecimal("250000"), data.totals().totalAmount());
-        verifyNoInteractions(financeClient);
     }
 
     @Test
-    @DisplayName("escrow comes from price_detail and carries its source")
+    @DisplayName("settlements return live TikTok statements when Finance API is available")
+    void getSettlements_UsesLiveStatements() {
+        when(financeClient.getStatements(77L, 1700000000L, 1700086400L, 20, null))
+                .thenReturn(new StatementListResult(
+                        List.of(new StatementSummary("ST-20261129", "PAY-20261129", 1795824000L, "PAID", "VND",
+                                new BigDecimal("280000"), new BigDecimal("-36400"), new BigDecimal("-5000"),
+                                BigDecimal.ZERO, new BigDecimal("238600"), 1)),
+                        "", 1));
+
+        TiktokSettlementListResult data = controller.getSettlements(1700000000L, 1700086400L, 20, null).getBody().getData();
+
+        assertFalse(data.estimated());
+        assertEquals(TiktokFinanceClient.SOURCE_STATEMENT_TRANSACTIONS, data.source());
+        assertEquals(1, data.settlements().size());
+        assertEquals("ST-20261129", data.settlements().get(0).statementId());
+        assertEquals(new BigDecimal("238600"), data.settlements().get(0).settlementAmount());
+        verifyNoInteractions(estimateService);
+    }
+
+    @Test
+    @DisplayName("escrow falls back to price_detail when statement_transactions returns 404")
     void getEscrowDetail_FromPriceDetail() throws Exception {
         TiktokShopApiExecutor executor = mock(TiktokShopApiExecutor.class);
         ObjectMapper mapper = new ObjectMapper();
         when(executor.call(77L, "GET", "/order/202407/orders/ORD-1/price_detail", Map.of(), null))
                 .thenReturn(mapper.readTree(TiktokFinanceClientFixtures.PRICE_DETAIL));
+        when(executor.call(77L, "GET", "/finance/202501/orders/ORD-1/statement_transactions", Map.of(), null))
+                .thenThrow(new TiktokApiException("not found", 404, -1, "req-2", false));
         controller = new TiktokFinanceController(tenantConnections, new TiktokFinanceClient(executor, mapper), estimateService);
 
         TiktokEscrowDetail data = controller.getEscrowDetail("ORD-1").getBody().getData();
@@ -91,6 +119,61 @@ class TiktokFinanceControllerTest {
         assertNull(data.escrowAmount());
         assertNull(data.commissionFee());
         assertEquals(2, data.lineItems().size());
+    }
+
+    @Test
+    @DisplayName("escrow enriches price_detail with live statement_transactions fees and settlement")
+    void getEscrowDetail_EnrichedWithLiveStatementTransactions() throws Exception {
+        TiktokShopApiExecutor executor = mock(TiktokShopApiExecutor.class);
+        ObjectMapper mapper = new ObjectMapper();
+        when(executor.call(77L, "GET", "/order/202407/orders/ORD-1/price_detail", Map.of(), null))
+                .thenReturn(mapper.readTree(TiktokFinanceClientFixtures.PRICE_DETAIL));
+        when(executor.call(77L, "GET", "/finance/202501/orders/ORD-1/statement_transactions", Map.of(), null))
+                .thenReturn(mapper.readTree("""
+                        {
+                          "order_id": "ORD-1",
+                          "statement_transactions": [{
+                            "id": "TXN-ORD-1",
+                            "order_id": "ORD-1",
+                            "currency": "VND",
+                            "settlement_amount": "210000",
+                            "fee_tax_breakdown": {
+                              "fee": {
+                                "platform_commission_amount": "-10000",
+                                "transaction_fee_amount": "-15000",
+                                "order_processing_fee_amount": "-3000"
+                              }
+                            },
+                            "revenue_breakdown": {
+                              "refund_subtotal_before_discount_amount": "0"
+                            }
+                          }]
+                        }
+                        """));
+        controller = new TiktokFinanceController(tenantConnections, new TiktokFinanceClient(executor, mapper), estimateService);
+
+        TiktokEscrowDetail data = controller.getEscrowDetail("ORD-1").getBody().getData();
+
+        assertEquals(TiktokFinanceClient.SOURCE_STATEMENT_TRANSACTIONS, data.source());
+        assertEquals(new BigDecimal("210000"), data.escrowAmount());
+        assertEquals(new BigDecimal("10000"), data.commissionFee());
+        assertEquals(new BigDecimal("15000"), data.transactionFee());
+        assertEquals(new BigDecimal("3000"), data.serviceFee());
+        assertEquals(2, data.lineItems().size());
+    }
+
+    @Test
+    @DisplayName("POST /sync triggers TikTok finance backfill and returns counts")
+    void syncFinanceSnapshots_DelegatesToBackfillService() {
+        MarketplaceFinanceSyncService syncService = mock(MarketplaceFinanceSyncService.class);
+        when(syncService.syncTiktokStatementsAndUnsettled(any(), eq(100L), eq(200L)))
+                .thenReturn(new TiktokFinanceSyncSummary(3, 2, 0));
+        controller = new TiktokFinanceController(tenantConnections, financeClient, estimateService, syncService);
+
+        var res = controller.syncFinanceSnapshots(100L, 200L);
+        assertEquals(HttpStatus.OK, res.getStatusCode());
+        assertEquals(3, res.getBody().getData().settledSynced());
+        assertEquals(2, res.getBody().getData().unsettledSynced());
     }
 
     @Test

@@ -215,9 +215,12 @@ class MarketplaceVoucherAdapterServiceTest {
     void shopeeCreatesAPercentVoucherWithACodeDerivedFromTheRequestKey() {
         String code = MarketplaceVoucherAdapterService.shopeeVoucherCode("req-s1", 0);
         when(shopeeVoucherClient.addPercentVoucher(eq(20L), eq("SmartOmni Gold #req-s1"), eq(code), eq(new BigDecimal("10.00")),
-                anyLong(), anyLong())).thenReturn(777L);
+                eq(new BigDecimal("200000")), eq(new BigDecimal("50000")), anyLong(), anyLong())).thenReturn(777L);
 
-        InternalIssueVoucherResponse res = adapterService.issueVoucher(shopeeRequest("req-s1"));
+        InternalIssueVoucherRequest req = shopeeRequest("req-s1");
+        req.setMinOrderAmount(new BigDecimal("200000"));
+        req.setMaxDiscountAmount(new BigDecimal("50000"));
+        InternalIssueVoucherResponse res = adapterService.issueVoucher(req);
 
         assertThat(res.getOutcome()).isEqualTo("ISSUED");
         assertThat(res.getCode()).isEqualTo(code).matches("[A-Z0-9]{5}");
@@ -228,7 +231,7 @@ class MarketplaceVoucherAdapterServiceTest {
     @Test
     void shopeeRetryAfterTimeoutReturnsTheVoucherAlreadyCreated() {
         String code = MarketplaceVoucherAdapterService.shopeeVoucherCode("req-s2", 0);
-        when(shopeeVoucherClient.addPercentVoucher(eq(20L), anyString(), eq(code), any(), anyLong(), anyLong()))
+        when(shopeeVoucherClient.addPercentVoucher(eq(20L), anyString(), eq(code), any(), any(), any(), anyLong(), anyLong()))
                 .thenThrow(new com.smartomni.integration.client.shopee.ShopeeApiException("dup", 200,
                         MarketplaceVoucherAdapterService.SHOPEE_DUPLICATE_CODE, "r", false));
         when(shopeeVoucherClient.findByCode(20L, code)).thenReturn(Optional.of(
@@ -238,19 +241,19 @@ class MarketplaceVoucherAdapterServiceTest {
 
         assertThat(res.getOutcome()).isEqualTo("ISSUED");
         assertThat(res.getExternalVoucherId()).isEqualTo("555");
-        verify(shopeeVoucherClient, times(1)).addPercentVoucher(anyLong(), anyString(), anyString(), any(), anyLong(), anyLong());
+        verify(shopeeVoucherClient, times(1)).addPercentVoucher(anyLong(), anyString(), anyString(), any(), any(), any(), anyLong(), anyLong());
     }
 
     @Test
     void shopeeCodeTakenBySomeoneElseMovesToTheNextCode() {
         String first = MarketplaceVoucherAdapterService.shopeeVoucherCode("req-s3", 0);
         String second = MarketplaceVoucherAdapterService.shopeeVoucherCode("req-s3", 1);
-        when(shopeeVoucherClient.addPercentVoucher(eq(20L), anyString(), eq(first), any(), anyLong(), anyLong()))
+        when(shopeeVoucherClient.addPercentVoucher(eq(20L), anyString(), eq(first), any(), any(), any(), anyLong(), anyLong()))
                 .thenThrow(new com.smartomni.integration.client.shopee.ShopeeApiException("dup", 200,
                         MarketplaceVoucherAdapterService.SHOPEE_DUPLICATE_CODE, "r", false));
         when(shopeeVoucherClient.findByCode(20L, first)).thenReturn(Optional.of(
                 new ShopeeVoucherClient.ShopeeVoucher(1L, first, "Shop's own voucher")));
-        when(shopeeVoucherClient.addPercentVoucher(eq(20L), anyString(), eq(second), any(), anyLong(), anyLong())).thenReturn(9L);
+        when(shopeeVoucherClient.addPercentVoucher(eq(20L), anyString(), eq(second), any(), any(), any(), anyLong(), anyLong())).thenReturn(9L);
 
         InternalIssueVoucherResponse res = adapterService.issueVoucher(shopeeRequest("req-s3"));
 
@@ -259,14 +262,24 @@ class MarketplaceVoucherAdapterServiceTest {
 
     @Test
     void shopeeTransientErrorIsPendingAndRejectionFails() {
-        when(shopeeVoucherClient.addPercentVoucher(anyLong(), anyString(), anyString(), any(), anyLong(), anyLong()))
+        when(shopeeVoucherClient.addPercentVoucher(anyLong(), anyString(), anyString(), any(), any(), any(), anyLong(), anyLong()))
                 .thenThrow(com.smartomni.integration.client.shopee.ShopeeApiException.transport("timeout"));
         assertThat(adapterService.issueVoucher(shopeeRequest("req-s4")).getOutcome()).isEqualTo("PENDING");
 
         reset(shopeeVoucherClient);
-        when(shopeeVoucherClient.addPercentVoucher(anyLong(), anyString(), anyString(), any(), anyLong(), anyLong()))
+        when(shopeeVoucherClient.addPercentVoucher(anyLong(), anyString(), anyString(), any(), any(), any(), anyLong(), anyLong()))
                 .thenThrow(new com.smartomni.integration.client.shopee.ShopeeApiException("bad", 200, "voucher.voucher_over_limit", "r", false));
         assertThat(adapterService.issueVoucher(shopeeRequest("req-s5")).getOutcome()).isEqualTo("FAILED");
+    }
+
+    @Test
+    void shopeeRejectsFractionalDiscountPercent() {
+        InternalIssueVoucherRequest req = shopeeRequest("req-s6");
+        req.setDiscountPercent(new BigDecimal("12.5"));
+        InternalIssueVoucherResponse res = adapterService.issueVoucher(req);
+        assertThat(res.getOutcome()).isEqualTo("FAILED");
+        assertThat(res.getFailureReason()).contains("whole-number");
+        verifyNoInteractions(shopeeVoucherClient);
     }
 
     private static MarketplaceConnection connectedTiktok(Long id, Long tenantId) {

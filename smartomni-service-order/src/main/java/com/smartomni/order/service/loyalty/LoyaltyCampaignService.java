@@ -42,7 +42,6 @@ public class LoyaltyCampaignService {
         }
         validateCampaignDates(request.getStartsAt(), request.getEndsAt());
 
-        String mode = normalizeMode(request.getProvisioningMode());
         String status = normalizeStatus(request.getStatus(), "active");
 
         List<ConnectionRow> connections = jdbcTemplate.query(
@@ -67,18 +66,24 @@ public class LoyaltyCampaignService {
             throw new BusinessException("Campaign only supports Shopee or TikTok Shop connections",
                     HttpStatus.BAD_REQUEST, "UNSUPPORTED_PLATFORM");
         }
+        String mode = normalizeModeForPlatform(request.getProvisioningMode(), conn.platform());
+        validateDiscountForPlatform(request.getDiscountPercent(), conn.platform());
+        BigDecimal minOrderAmount = normalizeMinOrderAmount(request.getMinOrderAmount());
+        BigDecimal maxDiscountAmount = normalizeMaxDiscountAmount(request.getMaxDiscountAmount());
 
         Long id = jdbcTemplate.queryForObject(
                 "INSERT INTO loyalty_reward_campaigns "
-                        + "(tenant_id, connection_id, created_by, name, discount_percent, required_points, "
-                        + "quantity, provisioning_mode, external_coupon_id, tiktok_batch_title, status, starts_at, ends_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+                        + "(tenant_id, connection_id, created_by, name, discount_percent, min_order_amount, max_discount_amount, "
+                        + "required_points, quantity, provisioning_mode, external_coupon_id, tiktok_batch_title, status, starts_at, ends_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
                 Long.class,
                 tenantId,
                 conn.id(),
                 staffUserId,
                 request.getName().trim(),
                 request.getDiscountPercent(),
+                minOrderAmount,
+                maxDiscountAmount,
                 request.getRequiredPoints(),
                 request.getQuantity(),
                 mode,
@@ -134,6 +139,11 @@ public class LoyaltyCampaignService {
             throw new BusinessException("discountPercent must be > 0 and <= 100",
                     HttpStatus.BAD_REQUEST, "INVALID_DISCOUNT_PERCENT");
         }
+        validateDiscountForPlatform(discountPercent, existing.getPlatform());
+        BigDecimal minOrderAmount = request.getMinOrderAmount() != null
+                ? normalizeMinOrderAmount(request.getMinOrderAmount()) : existing.getMinOrderAmount();
+        BigDecimal maxDiscountAmount = request.getMaxDiscountAmount() != null
+                ? normalizeMaxDiscountAmount(request.getMaxDiscountAmount()) : existing.getMaxDiscountAmount();
         int quantity = request.getQuantity() != null ? request.getQuantity() : existing.getQuantity();
         if (quantity < existing.getReservedCount() || quantity <= 0) {
             throw new BusinessException("quantity must be > 0 and >= reservedCount (" + existing.getReservedCount() + ")",
@@ -146,7 +156,7 @@ public class LoyaltyCampaignService {
                     HttpStatus.BAD_REQUEST, "INVALID_REQUIRED_POINTS");
         }
         String mode = request.getProvisioningMode() != null
-                ? normalizeMode(request.getProvisioningMode()) : existing.getProvisioningMode();
+                ? normalizeModeForPlatform(request.getProvisioningMode(), existing.getPlatform()) : existing.getProvisioningMode();
         String externalCouponId = request.getExternalCouponId() != null
                 ? trimToNull(request.getExternalCouponId()) : existing.getExternalCouponId();
         String tiktokBatchTitle = request.getTiktokBatchTitle() != null
@@ -158,11 +168,12 @@ public class LoyaltyCampaignService {
         validateCampaignDates(startsAt, endsAt);
 
         jdbcTemplate.update(
-                "UPDATE loyalty_reward_campaigns SET name = ?, discount_percent = ?, required_points = ?, "
-                        + "quantity = ?, provisioning_mode = ?, external_coupon_id = ?, tiktok_batch_title = ?, status = ?, "
+                "UPDATE loyalty_reward_campaigns SET name = ?, discount_percent = ?, min_order_amount = ?, max_discount_amount = ?, "
+                        + "required_points = ?, quantity = ?, provisioning_mode = ?, external_coupon_id = ?, tiktok_batch_title = ?, status = ?, "
                         + "starts_at = ?, ends_at = ?, updated_at = now() "
                         + "WHERE tenant_id = ? AND id = ?",
-                name, discountPercent, requiredPoints, quantity, mode, externalCouponId, tiktokBatchTitle, status,
+                name, discountPercent, minOrderAmount, maxDiscountAmount, requiredPoints, quantity, mode,
+                externalCouponId, tiktokBatchTitle, status,
                 Timestamp.from(startsAt), Timestamp.from(endsAt), tenantId, campaignId);
 
         return getCampaignById(tenantId, campaignId);
@@ -174,11 +185,12 @@ public class LoyaltyCampaignService {
             throw new BusinessException("Tenant context is required", HttpStatus.FORBIDDEN, "TENANT_MISSING");
         }
         return jdbcTemplate.query(
-                "SELECT r.id, r.tenant_id, r.campaign_id, c.name AS campaign_name, c.discount_percent, "
-                        + "r.customer_id, r.request_key::text AS request_key, r.status, r.code, "
-                        + "r.external_voucher_id, r.failure_reason, r.requested_at, r.issued_at, r.updated_at "
+                "SELECT r.id, r.tenant_id, r.campaign_id, c.name AS campaign_name, mc.platform::text AS platform, "
+                        + "mc.shop_name, c.discount_percent, r.customer_id, r.request_key::text AS request_key, "
+                        + "r.status, r.code, r.external_voucher_id, r.failure_reason, r.requested_at, r.issued_at, r.updated_at "
                         + "FROM loyalty_reward_requests r "
                         + "JOIN loyalty_reward_campaigns c ON c.tenant_id = r.tenant_id AND c.id = r.campaign_id "
+                        + "JOIN marketplace_connections mc ON mc.tenant_id = c.tenant_id AND mc.id = c.connection_id "
                         + "WHERE r.tenant_id = ? "
                         + "ORDER BY r.requested_at DESC, r.id DESC",
                 (rs, rowNum) -> LoyaltyRewardRequestDto.builder()
@@ -186,6 +198,8 @@ public class LoyaltyCampaignService {
                         .tenantId(rs.getLong("tenant_id"))
                         .campaignId(rs.getLong("campaign_id"))
                         .campaignName(rs.getString("campaign_name"))
+                        .platform(rs.getString("platform"))
+                        .shopName(rs.getString("shop_name"))
                         .discountPercent(rs.getBigDecimal("discount_percent"))
                         .customerId(rs.getLong("customer_id"))
                         .requestKey(rs.getString("request_key"))
@@ -223,6 +237,8 @@ public class LoyaltyCampaignService {
                 .createdBy(rs.getLong("created_by"))
                 .name(rs.getString("name"))
                 .discountPercent(rs.getBigDecimal("discount_percent"))
+                .minOrderAmount(rs.getBigDecimal("min_order_amount"))
+                .maxDiscountAmount(rs.getBigDecimal("max_discount_amount"))
                 .requiredPoints(rs.getLong("required_points"))
                 .quantity(qty)
                 .reservedCount(reserved)
@@ -245,13 +261,53 @@ public class LoyaltyCampaignService {
         }
     }
 
-    private static String normalizeMode(String mode) {
-        String normalized = (mode == null || mode.isBlank()) ? "import" : mode.trim().toLowerCase(Locale.ROOT);
+    private static String normalizeModeForPlatform(String mode, String platform) {
+        boolean isShopee = "shopee".equalsIgnoreCase(platform);
+        String fallback = isShopee ? "api" : "import";
+        String normalized = (mode == null || mode.isBlank()) ? fallback : mode.trim().toLowerCase(Locale.ROOT);
         if (!VALID_MODES.contains(normalized)) {
             throw new BusinessException("provisioningMode must be 'api' or 'import'",
                     HttpStatus.BAD_REQUEST, "INVALID_PROVISIONING_MODE");
         }
+        if (isShopee && !"api".equals(normalized)) {
+            throw new BusinessException("Shopee campaigns must use provisioningMode 'api'",
+                    HttpStatus.BAD_REQUEST, "INVALID_PROVISIONING_MODE");
+        }
+        if ("tiktok_shop".equalsIgnoreCase(platform) && !"import".equals(normalized)) {
+            throw new BusinessException("TikTok Shop campaigns must use provisioningMode 'import'",
+                    HttpStatus.BAD_REQUEST, "INVALID_PROVISIONING_MODE");
+        }
         return normalized;
+    }
+
+    private static void validateDiscountForPlatform(BigDecimal discountPercent, String platform) {
+        if ("shopee".equalsIgnoreCase(platform) && discountPercent != null
+                && discountPercent.stripTrailingZeros().scale() > 0) {
+            throw new BusinessException("Shopee voucher discountPercent must be a whole number",
+                    HttpStatus.BAD_REQUEST, "INVALID_DISCOUNT_PERCENT");
+        }
+    }
+
+    private static BigDecimal normalizeMinOrderAmount(BigDecimal value) {
+        if (value == null) {
+            return null;
+        }
+        if (value.signum() < 0) {
+            throw new BusinessException("minOrderAmount must be >= 0",
+                    HttpStatus.BAD_REQUEST, "INVALID_MIN_ORDER_AMOUNT");
+        }
+        return value.signum() == 0 ? null : value;
+    }
+
+    private static BigDecimal normalizeMaxDiscountAmount(BigDecimal value) {
+        if (value == null) {
+            return null;
+        }
+        if (value.signum() < 0) {
+            throw new BusinessException("maxDiscountAmount must be > 0",
+                    HttpStatus.BAD_REQUEST, "INVALID_MAX_DISCOUNT_AMOUNT");
+        }
+        return value.signum() == 0 ? null : value;
     }
 
     private static String normalizeStatus(String status, String fallback) {
@@ -273,7 +329,8 @@ public class LoyaltyCampaignService {
 
     private static final String BASE_CAMPAIGN_SELECT =
             "SELECT c.id, c.tenant_id, c.connection_id, mc.platform::text AS platform, mc.shop_name, "
-                    + "c.created_by, c.name, c.discount_percent, c.required_points, c.quantity, c.reserved_count, "
+                    + "c.created_by, c.name, c.discount_percent, c.min_order_amount, c.max_discount_amount, "
+                    + "c.required_points, c.quantity, c.reserved_count, "
                     + "c.provisioning_mode, c.external_coupon_id, c.tiktok_batch_title, c.status, c.starts_at, c.ends_at, c.created_at, c.updated_at "
                     + "FROM loyalty_reward_campaigns c "
                     + "JOIN marketplace_connections mc ON mc.tenant_id = c.tenant_id AND mc.id = c.connection_id";
