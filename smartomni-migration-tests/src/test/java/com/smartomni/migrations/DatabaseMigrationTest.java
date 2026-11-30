@@ -171,7 +171,7 @@ class DatabaseMigrationTest {
             for (var future : futures) {
                 applied += future.get(60, java.util.concurrent.TimeUnit.SECONDS);
             }
-            assertEquals(34, applied);
+            assertEquals(35, applied);
         } finally {
             start.countDown();
             executor.shutdownNow();
@@ -186,7 +186,7 @@ class DatabaseMigrationTest {
                     "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace AND typtype='e'"));
             assertTrue(count(admin,
                     "SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'") > 50);
-            assertEquals(34, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(35, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
             assertEquals(5, count(admin,
                     "SELECT count(*) FROM pg_class WHERE relname IN ('sales_calendar_decisions','ai_planning_configs','ai_advisor_snapshots','ai_conversations','ai_messages') AND relrowsecurity AND relforcerowsecurity"));
             assertEquals(1, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name='token_version' AND is_nullable='NO'"));
@@ -556,13 +556,13 @@ class DatabaseMigrationTest {
             invitationsBefore = count(admin, "SELECT count(*) FROM staff_invitations");
         }
 
-        assertEquals(14, flyway(url).migrate().migrationsExecuted);
+        assertEquals(15, flyway(url).migrate().migrationsExecuted);
 
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(usersBefore, count(admin, "SELECT count(*) FROM users"));
             assertEquals(historyBefore, count(admin, "SELECT count(*) FROM order_status_history"));
             assertEquals(invitationsBefore, count(admin, "SELECT count(*) FROM staff_invitations"));
-            assertEquals(34, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(35, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@a.test'"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@b.test'"));
             assertEquals(3, count(admin, "SELECT count(*) FROM users WHERE role='manager'"));
@@ -644,7 +644,7 @@ class DatabaseMigrationTest {
         assertThrows(FlywayException.class, invalid::migrate);
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(0, count(admin, "SELECT count(*) FROM pg_tables WHERE tablename='should_rollback'"));
-            assertEquals(34, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(35, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
         }
     }
 
@@ -668,7 +668,7 @@ class DatabaseMigrationTest {
         Flyway baseline = Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
                 .defaultSchema("public").baselineVersion("5").load();
         baseline.baseline();
-        assertEquals(29, flyway(url).migrate().migrationsExecuted);
+        assertEquals(30, flyway(url).migrate().migrationsExecuted);
         try (var context = boot(url)) {
             assertNotNull(context.getBean(EntityManagerFactory.class));
         }

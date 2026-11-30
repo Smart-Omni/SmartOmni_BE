@@ -2,6 +2,7 @@ package com.smartomni.auth.entity;
 
 import com.smartomni.common.entity.BaseTenantEntity;
 import com.smartomni.common.persistence.LowercasePostgreSQLEnumJdbcType;
+import jakarta.persistence.AttributeOverride;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EnumType;
@@ -27,6 +28,7 @@ import java.time.Instant;
 @Builder
 @Entity
 @Table(name = "users")
+@AttributeOverride(name = "tenantId", column = @Column(name = "tenant_id", nullable = true, updatable = false))
 public class User extends BaseTenantEntity {
 
     @Column(nullable = false, unique = true)

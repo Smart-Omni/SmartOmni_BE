@@ -19,13 +19,13 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -34,7 +34,6 @@ import org.springframework.web.bind.annotation.RestController;
  * và Quản lý Mật khẩu.
  */
 @RestController
-@RequestMapping("/api/v1/auth")
 @RequiredArgsConstructor
 public class AuthController {
 
@@ -48,7 +47,7 @@ public class AuthController {
      * Đăng ký tài khoản người dùng mới (kiểm tra email trùng, hash password, gán
      * role mặc định CUSTOMER).
      */
-    @PostMapping("/register")
+    @PostMapping("/api/v1/auth/register")
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<AuthResponse> register(@Valid @RequestBody RegisterRequest request,
                                               HttpServletRequest httpRequest) {
@@ -81,7 +80,7 @@ public class AuthController {
      * Đăng nhập hệ thống, kiểm tra xác thực, multi-tenancy, lưu Refresh Token vào
      * Redis và cấp phát JWT.
      */
-    @PostMapping("/login")
+    @PostMapping("/api/v1/auth/login")
     public ApiResponse<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
         AuthResponse response = authService.login(request);
         return ApiResponse.success("Đăng nhập thành công", response);
@@ -91,7 +90,7 @@ public class AuthController {
      * POST /api/v1/auth/refresh hoặc /api/auth/refresh
      * Cấp lại Access Token mới dựa trên Refresh Token lưu trong Redis.
      */
-    @PostMapping("/refresh")
+    @PostMapping("/api/v1/auth/refresh")
     public ApiResponse<AuthResponse> refreshToken(@Valid @RequestBody RefreshTokenRequest request) {
         AuthResponse response = authService.refreshToken(request);
         return ApiResponse.success("Làm mới token thành công", response);
@@ -102,7 +101,7 @@ public class AuthController {
      * Đăng xuất hệ thống: đưa Access Token vào Redis Blacklist và hủy Refresh
      * Token.
      */
-    @PostMapping("/logout")
+    @PostMapping("/api/v1/auth/logout")
     public ApiResponse<Void> logout(
             @RequestHeader(value = AppConstants.HEADER_AUTHORIZATION, required = false) String authHeader) {
         authService.logout(authHeader);
@@ -114,7 +113,7 @@ public class AuthController {
      * Đổi mật khẩu cho người dùng hiện tại (nhận currentPassword, newPassword,
      * confirmPassword và kiểm tra mật khẩu cũ).
      */
-    @PostMapping("/change-password")
+    @PostMapping("/api/v1/auth/change-password")
     public ApiResponse<Void> changePassword(@Valid @RequestBody ChangePasswordRequest request) {
         Long userId = resolveCurrentUserId();
         authService.changePassword(userId, request);
@@ -125,7 +124,7 @@ public class AuthController {
      * POST /api/v1/auth/forgot-password hoặc /api/auth/forgot-password
      * Yêu cầu gửi mã / đường dẫn đặt lại mật khẩu qua email.
      */
-    @PostMapping("/forgot-password")
+    @PostMapping("/api/v1/auth/forgot-password")
     public ApiResponse<Void> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
         authService.forgotPassword(request.getEmail());
         return ApiResponse.success("Nếu email tồn tại trong hệ thống, hướng dẫn đặt lại mật khẩu đã được gửi", null);
@@ -135,7 +134,7 @@ public class AuthController {
      * POST /api/v1/auth/reset-password hoặc /api/auth/reset-password
      * Đặt lại mật khẩu mới thông qua reset token.
      */
-    @PostMapping("/reset-password")
+    @PostMapping("/api/v1/auth/reset-password")
     public ApiResponse<Void> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
         if (request.getConfirmPassword() != null && !request.getConfirmPassword().trim().isEmpty()
                 && !request.getNewPassword().equals(request.getConfirmPassword())) {
@@ -147,11 +146,11 @@ public class AuthController {
     }
 
     /**
-     * POST /api/v1/auth/internal/tenants/{tenantId}/evict
-     * Thu hồi toàn bộ phiên đăng nhập của Tenant bị khóa (kích hoạt Tenant
-     * Eviction).
+     * POST /internal/auth/tenants/{tenantId}/evict
+     * Endpoint nội bộ thu hồi toàn bộ phiên đăng nhập của Tenant bị khóa (chỉ cho phép INTERNAL_SERVICE hoặc SUPER_ADMIN).
      */
-    @PostMapping("/internal/tenants/{tenantId}/evict")
+    @PreAuthorize("hasAnyRole('INTERNAL_SERVICE', 'SUPER_ADMIN')")
+    @PostMapping("/internal/auth/tenants/{tenantId}/evict")
     public ApiResponse<Void> evictTenantSessions(@PathVariable Long tenantId) {
         authService.evictTenantSessions(tenantId);
         return ApiResponse.success("Đã thu hồi toàn bộ phiên của Tenant " + tenantId, null);

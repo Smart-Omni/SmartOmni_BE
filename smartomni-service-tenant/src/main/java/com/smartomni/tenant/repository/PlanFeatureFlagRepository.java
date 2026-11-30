@@ -9,5 +9,6 @@ import java.util.Optional;
 @org.springframework.transaction.annotation.Transactional(readOnly = true)
 public interface PlanFeatureFlagRepository extends JpaRepository<PlanFeatureFlag, Long> {
     List<PlanFeatureFlag> findByPlanId(Long planId);
+    List<PlanFeatureFlag> findByPlanIdIn(List<Long> planIds);
     Optional<PlanFeatureFlag> findByPlanIdAndFeatureKey(Long planId, String featureKey);
 }

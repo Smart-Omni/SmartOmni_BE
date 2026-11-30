@@ -354,16 +354,17 @@ class AuthServiceTest {
     }
 
     @Test
-    @DisplayName("evictTenantSessions: Đặt cờ Redis auth:tenant_locked và thu hồi refresh tokens của mọi user thuộc tenant")
+    @DisplayName("evictTenantSessions: Đặt cờ Redis auth:tenant_locked không TTL và thu hồi phiên của mọi user thuộc tenant")
     void testEvictTenantSessions_Success() {
         when(userRepository.findByTenantId(100L)).thenReturn(java.util.List.of(sampleUser));
         when(valueOperations.get(AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + 1L)).thenReturn("refresh-token-1");
 
         authService.evictTenantSessions(100L);
 
-        verify(valueOperations).set("auth:tenant_locked:100", "LOCKED", 24L, java.util.concurrent.TimeUnit.HOURS);
+        verify(valueOperations).set("auth:tenant_locked:100", "LOCKED");
         verify(stringRedisTemplate).delete(AuthServiceImpl.REDIS_PREFIX_REFRESH + "refresh-token-1");
         verify(stringRedisTemplate).delete(AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + 1L);
+        verify(stringRedisTemplate).delete(com.smartomni.common.security.UserAccessState.key(1L));
     }
 
     @Test

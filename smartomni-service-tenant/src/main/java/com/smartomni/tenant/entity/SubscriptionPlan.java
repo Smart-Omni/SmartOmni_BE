@@ -1,9 +1,11 @@
 package com.smartomni.tenant.entity;
 
 import com.smartomni.common.entity.BaseEntity;
+import com.smartomni.common.persistence.LowercasePostgreSQLEnumJdbcType;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
+import org.hibernate.annotations.JdbcType;
 
 import java.math.BigDecimal;
 
@@ -15,9 +17,17 @@ import java.math.BigDecimal;
 public class SubscriptionPlan extends BaseEntity {
 
     @Column(nullable = false, unique = true)
-    private String name; // Free, Pro...
+    private String name; // FREE, PRO...
+
+    @Column(columnDefinition = "TEXT")
+    private String description;
 
     private BigDecimal price;
+
+    @Enumerated(EnumType.STRING)
+    @JdbcType(LowercasePostgreSQLEnumJdbcType.class)
+    @Column(name = "billing_interval", columnDefinition = "billing_interval")
+    private BillingInterval billingInterval = BillingInterval.MONTHLY;
 
     @Column(name = "max_skus")
     private Integer maxSkus;
@@ -27,4 +37,15 @@ public class SubscriptionPlan extends BaseEntity {
 
     @Column(name = "storage_limit_mb")
     private Integer storageLimitMb;
+
+    @Column(name = "updated_by")
+    private Long updatedBy;
+
+    @Column(name = "is_active", nullable = false)
+    private Boolean isActive = true;
+
+    public enum BillingInterval {
+        MONTHLY,
+        YEARLY
+    }
 }

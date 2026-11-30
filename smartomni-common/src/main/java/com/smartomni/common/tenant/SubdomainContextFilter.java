@@ -83,7 +83,7 @@ public class SubdomainContextFilter extends OncePerRequestFilter {
                 String currentPlan = TenantContext.getSubscriptionPlan();
                 boolean missingPlan = currentPlan == null || currentPlan.isBlank();
 
-                if (currentTenantId == null && currentSubdomain != null && !currentSubdomain.isBlank()) {
+                if (!TenantContext.isSuperAdmin() && currentTenantId == null && currentSubdomain != null && !currentSubdomain.isBlank()) {
                     Optional<TenantPlanResolver.TenantLookupResult> resolved =
                             tenantPlanResolver.findTenantBySubdomain(currentSubdomain);
                     if (resolved.isPresent()) {
@@ -111,7 +111,7 @@ public class SubdomainContextFilter extends OncePerRequestFilter {
                         log.debug("SubdomainContextFilter loaded plan={} for tenantId={}",
                                 tenant.subscriptionPlan(), currentTenantId);
                     }
-                } else if (currentSubdomain != null && !currentSubdomain.isBlank() && missingPlan) {
+                } else if (!TenantContext.isSuperAdmin() && currentSubdomain != null && !currentSubdomain.isBlank() && missingPlan) {
                     Optional<TenantPlanResolver.TenantLookupResult> resolved =
                             tenantPlanResolver.findTenantBySubdomain(currentSubdomain);
                     if (resolved.isPresent()) {

@@ -61,6 +61,7 @@ public class SecurityConfig {
                     UsernamePasswordAuthenticationFilter.class)
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+                .requestMatchers("/internal/auth/**").hasAnyRole("INTERNAL_SERVICE", "SUPER_ADMIN")
                 .requestMatchers("/api/v1/auth/change-password").authenticated()
                 .requestMatchers(PublicEndpointPaths.PUBLIC_AUTH_ONBOARDING_ERROR).permitAll()
                 .requestMatchers("/actuator/**").permitAll()
