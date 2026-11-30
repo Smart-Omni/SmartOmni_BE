@@ -7,6 +7,8 @@ import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.MarginCheckRequest;
 import com.smartomni.ai.dto.advisor.PlanningConfigDto;
 import com.smartomni.ai.dto.advisor.PlanningConfigsResponse;
 import com.smartomni.ai.dto.advisor.UpsertPlanningConfigRequest;
+import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse;
+import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse.WhatIfSimulationRequest;
 import com.smartomni.ai.service.InventoryAdvisorService;
 import com.smartomni.common.dto.ApiResponse;
 import com.smartomni.common.tenant.TenantContext;
@@ -60,5 +62,10 @@ public class InventoryAdvisorController {
     @PostMapping("/margin-check")
     public ApiResponse<MarginGuardrailResponse> checkPreSaleMargin(@RequestBody MarginCheckRequest request) {
         return ApiResponse.success(inventoryAdvisorService.checkPreSaleMargin(TenantContext.getTenantId(), request));
+    }
+
+    @PostMapping("/what-if")
+    public ApiResponse<WhatIfSimulationResponse> simulateWhatIf(@RequestBody WhatIfSimulationRequest request) {
+        return ApiResponse.success(inventoryAdvisorService.simulateWhatIf(TenantContext.getTenantId(), request));
     }
 }

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse;
 import com.smartomni.ai.dto.advisor.GenerateSnapshotRequest;
 import com.smartomni.ai.dto.advisor.UpsertPlanningConfigRequest;
+import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse.WhatIfSimulationRequest;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
 import com.smartomni.common.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
@@ -205,5 +206,76 @@ class InventoryAdvisorServiceTest {
                 () -> service.upsertDefaultPlanningConfig(1L, 9L,
                         new UpsertPlanningConfigRequest(7, 3, null, 0, null)));
         assertEquals("INVALID_MOQ", moqEx.getErrorCode());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void simulatesWhatIfCampaignStockoutReorderDeltaAndMargin() throws Exception {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        SalesCalendarService calendar = mock(SalesCalendarService.class);
+
+        when(jdbc.queryForObject(contains("earliest_order_at"), any(SqlParameterSource.class), eq(Timestamp.class)))
+                .thenReturn(Timestamp.from(Instant.parse("2026-10-17T05:00:00Z")));
+
+        when(jdbc.query(contains("FROM product_skus"), any(SqlParameterSource.class), any(RowMapper.class)))
+                .thenAnswer(inv -> {
+                    RowMapper<Object> rm = inv.getArgument(2);
+                    ResultSet r1 = mock(ResultSet.class);
+                    when(r1.getLong("id")).thenReturn(101L);
+                    when(r1.getString("sku_code")).thenReturn("ET-NT-01");
+                    when(r1.getString("display_name")).thenReturn("Túi tote");
+                    when(r1.getBigDecimal("base_price")).thenReturn(new BigDecimal("200000"));
+                    when(r1.getInt("available")).thenReturn(40);
+                    when(r1.getInt("on_hand")).thenReturn(45);
+                    when(r1.getInt("reserved")).thenReturn(5);
+                    return List.of(rm.mapRow(r1, 0));
+                });
+
+        when(jdbc.query(contains("FROM order_finance_snapshots"), any(SqlParameterSource.class), any(RowMapper.class)))
+                .thenAnswer(inv -> {
+                    RowMapper<Object> rm = inv.getArgument(2);
+                    ResultSet rs = mock(ResultSet.class);
+                    when(rs.getBigDecimal("total_merch")).thenReturn(new BigDecimal("10000000"));
+                    when(rs.getBigDecimal("total_fees")).thenReturn(new BigDecimal("1000000"));
+                    return List.of(rm.mapRow(rs, 0));
+                });
+
+        doAnswer(inv -> {
+            String sql = inv.getArgument(0, String.class);
+            RowCallbackHandler rch = inv.getArgument(2);
+            if (sql.contains("LOWER(o.platform::text) AS platform")) {
+                // 70 units in 7 days -> baseline 10/day; +100% uplift for 3 days = 20/day -> 60 campaign units > 40 available -> stockout!
+                ResultSet r = mock(ResultSet.class);
+                when(r.getLong("sku_id")).thenReturn(101L);
+                when(r.getString("platform")).thenReturn("shopee");
+                when(r.getLong("units")).thenReturn(70L);
+                rch.processRow(r);
+            } else if (sql.contains("FROM ai_planning_configs")) {
+                ResultSet r = mock(ResultSet.class);
+                when(r.getLong("sku_id")).thenReturn(101L);
+                when(r.wasNull()).thenReturn(false);
+                when(r.getInt("lead_time_days")).thenReturn(5);
+                when(r.getInt("safety_stock_days")).thenReturn(2);
+                when(r.getInt("safety_stock_units")).thenReturn(10);
+                when(r.getInt("moq")).thenReturn(10);
+                when(r.getBigDecimal("cost_price")).thenReturn(new BigDecimal("100000"));
+                rch.processRow(r);
+            }
+            return null;
+        }).when(jdbc).query(anyString(), any(SqlParameterSource.class), any(RowCallbackHandler.class));
+
+        InventoryAdvisorService service = new InventoryAdvisorService(jdbc, calendar, objectMapper, FIXED_CLOCK);
+        var res = service.simulateWhatIf(1L, new WhatIfSimulationRequest(
+                null, 7, new BigDecimal("100"), 3, new BigDecimal("10")));
+
+        assertEquals(1, res.stockoutRiskCount());
+        assertEquals(1, res.items().size());
+        var item = res.items().get(0);
+        assertTrue(item.willStockoutDuringCampaign());
+        assertEquals(60, item.projectedCampaignUnits());
+        assertEquals(2.0, item.simulatedCoverDays());
+        assertTrue(item.extraReorderUnits() > 0);
+        assertEquals("SAFE", item.marginStatus());
+        assertEquals(new BigDecimal("10800000"), item.estimatedCampaignRevenue());
     }
 }

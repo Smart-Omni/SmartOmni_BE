@@ -13,6 +13,9 @@ import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.SkuMarginCheckItem;
 import com.smartomni.ai.dto.advisor.PlanningConfigDto;
 import com.smartomni.ai.dto.advisor.PlanningConfigsResponse;
 import com.smartomni.ai.dto.advisor.UpsertPlanningConfigRequest;
+import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse;
+import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse.WhatIfSimulationRequest;
+import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse.WhatIfSkuOutcome;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.common.exception.ResourceNotFoundException;
@@ -559,6 +562,187 @@ public class InventoryAdvisorService {
     }
 
     public record FeeRateEstimate(BigDecimal feeRatePct, String source) {}
+
+    /**
+     * Interactive "What-If" campaign simulator: models hypothetical demand uplift (%), campaign duration,
+     * and discount (%) against current shared stock, MOQ reorder delta, and platform fee margin.
+     */
+    @Transactional(readOnly = true)
+    public WhatIfSimulationResponse simulateWhatIf(Long tenantId, WhatIfSimulationRequest req) {
+        requireTenant(tenantId);
+        int periodDays = (req != null && req.periodDays() != null) ? req.periodDays() : 7;
+        if (!SUPPORTED_PERIODS.contains(periodDays)) {
+            throw new BusinessException("Kỳ phân tích không được hỗ trợ: " + periodDays,
+                    HttpStatus.BAD_REQUEST, "INVALID_PERIOD_DAYS");
+        }
+        BigDecimal upliftPct = (req != null && req.upliftPct() != null) ? req.upliftPct() : new BigDecimal("50");
+        if (upliftPct.compareTo(BigDecimal.ZERO) < 0 || upliftPct.compareTo(new BigDecimal("500")) > 0) {
+            throw new BusinessException("Mức tăng nhu cầu giả định phải từ 0% đến 500%",
+                    HttpStatus.BAD_REQUEST, "INVALID_UPLIFT_PCT");
+        }
+        int campaignDays = (req != null && req.campaignDays() != null) ? req.campaignDays() : 3;
+        if (campaignDays < 1 || campaignDays > 30) {
+            throw new BusinessException("Số ngày chiến dịch phải từ 1 đến 30 ngày",
+                    HttpStatus.BAD_REQUEST, "INVALID_CAMPAIGN_DAYS");
+        }
+        BigDecimal discountPct = (req != null && req.discountPercent() != null) ? req.discountPercent() : BigDecimal.ZERO;
+        if (discountPct.compareTo(BigDecimal.ZERO) < 0 || discountPct.compareTo(HUNDRED) > 0) {
+            throw new BusinessException("Phần trăm giảm giá phải từ 0% đến 100%",
+                    HttpStatus.BAD_REQUEST, "INVALID_DISCOUNT_PERCENT");
+        }
+
+        LocalDate todayVn = todayVn();
+        int availableHistoryDays = loadAvailableHistoryDays(tenantId, todayVn);
+        int effectiveDays = (availableHistoryDays > 0 && periodDays <= 30 && availableHistoryDays < periodDays)
+                ? availableHistoryDays
+                : periodDays;
+
+        LocalDate currentStartDate = todayVn.minusDays(effectiveDays - 1L);
+        Instant currentFrom = currentStartDate.atStartOfDay(VN_ZONE).toInstant();
+        Instant currentTo = todayVn.plusDays(1).atStartOfDay(VN_ZONE).toInstant();
+
+        List<SkuStockRow> activeSkus = loadActiveSkuStocks(tenantId);
+        if (req != null && req.skuId() != null) {
+            activeSkus = activeSkus.stream().filter(s -> req.skuId().equals(s.skuId())).toList();
+        }
+        Map<Long, SkuSalesStats> salesBySku = loadCurrentWindowSales(tenantId, currentFrom, currentTo);
+        PlanningConfigBundle configBundle = loadPlanningConfigBundle(tenantId);
+        FeeRateEstimate feeEstimate = computeAveragePlatformFeeRate(tenantId);
+
+        double upliftFactor = 1.0 + upliftPct.doubleValue() / 100.0;
+        BigDecimal keepRatio = HUNDRED.subtract(discountPct).divide(HUNDRED, 4, RoundingMode.HALF_UP);
+        BigDecimal feeRatio = feeEstimate.feeRatePct().divide(HUNDRED, 4, RoundingMode.HALF_UP);
+
+        List<WhatIfSkuOutcome> outcomes = new ArrayList<>();
+        int stockoutRiskCount = 0;
+        long totalExtraReorderUnits = 0L;
+        BigDecimal estimatedExtraCapital = BigDecimal.ZERO;
+
+        for (SkuStockRow sku : activeSkus) {
+            ResolvedPlanningConfig cfg = configBundle.resolveFor(sku.skuId());
+            SkuSalesStats st = salesBySku.getOrDefault(sku.skuId(), SkuSalesStats.ZERO);
+            double baselineVel = st.totalUnits() / (double) effectiveDays;
+            double campaignVel = baselineVel * upliftFactor;
+            int projectedCampaignUnits = (int) Math.ceil(campaignVel * campaignDays);
+            boolean willStockoutDuringCampaign = projectedCampaignUnits > 0 && sku.available() < projectedCampaignUnits;
+
+            // Simulate day-by-day depletion up to 90 days to find cover days & stockout date
+            Double baselineCoverDays = baselineVel > 0.0 ? round2(sku.available() / baselineVel) : null;
+            Double simulatedCoverDays = null;
+            LocalDate stockoutDate = null;
+            if (baselineVel > 0.0) {
+                double remaining = sku.available();
+                double daysElapsed = 0.0;
+                for (int day = 0; day < 90; day++) {
+                    double dayDemand = day < campaignDays ? campaignVel : baselineVel;
+                    if (remaining <= dayDemand) {
+                        daysElapsed += remaining / dayDemand;
+                        stockoutDate = todayVn.plusDays(day);
+                        remaining = 0.0;
+                        break;
+                    }
+                    remaining -= dayDemand;
+                    daysElapsed += 1.0;
+                }
+                if (remaining > 0.0) {
+                    daysElapsed += remaining / baselineVel;
+                }
+                simulatedCoverDays = round2(daysElapsed);
+            }
+
+            // Baseline vs campaign-adjusted reorder quantity over leadTimeDays + safety
+            int baseSafety = cfg.safetyStockUnits() != null
+                    ? cfg.safetyStockUnits()
+                    : (int) Math.ceil(baselineVel * cfg.safetyStockDays());
+            int baseReorderPoint = (int) Math.ceil(baselineVel * cfg.leadTimeDays() + baseSafety);
+            int baseShortage = Math.max(0, baseReorderPoint - sku.available());
+            int baseReorderQty = baseShortage > 0 ? (int) (Math.ceil(baseShortage / (double) cfg.moq()) * cfg.moq()) : 0;
+
+            int campaignDaysInLead = Math.min(campaignDays, cfg.leadTimeDays());
+            int normalDaysInLead = Math.max(0, cfg.leadTimeDays() - campaignDaysInLead);
+            double leadDemandSim = campaignVel * campaignDaysInLead + baselineVel * normalDaysInLead;
+            // If campaign extends beyond leadTime, include excess campaign surge in reorder buffer
+            double extraCampaignSurge = Math.max(0, campaignDays - campaignDaysInLead) * (campaignVel - baselineVel);
+            int simSafety = cfg.safetyStockUnits() != null
+                    ? cfg.safetyStockUnits()
+                    : (int) Math.ceil(Math.max(baselineVel, campaignVel * ((double) campaignDays / Math.max(1, cfg.leadTimeDays() + cfg.safetyStockDays()))) * cfg.safetyStockDays());
+            int simReorderPoint = (int) Math.ceil(leadDemandSim + extraCampaignSurge + simSafety);
+            int simShortage = Math.max(0, simReorderPoint - sku.available());
+            int simReorderQty = simShortage > 0 ? (int) (Math.ceil(simShortage / (double) cfg.moq()) * cfg.moq()) : 0;
+            int extraReorder = Math.max(0, simReorderQty - baseReorderQty);
+
+            // Campaign revenue & margin
+            BigDecimal basePrice = sku.basePrice() != null ? sku.basePrice() : BigDecimal.ZERO;
+            BigDecimal discountedPrice = basePrice.multiply(keepRatio).setScale(0, RoundingMode.HALF_UP);
+            BigDecimal feePerUnit = discountedPrice.multiply(feeRatio).setScale(0, RoundingMode.HALF_UP);
+            BigDecimal campaignRev = discountedPrice.multiply(BigDecimal.valueOf(projectedCampaignUnits)).setScale(0, RoundingMode.HALF_UP);
+
+            BigDecimal campaignProfit = null;
+            String marginStatus;
+            if (cfg.costPrice() == null) {
+                marginStatus = "MISSING_COST_PRICE";
+            } else {
+                BigDecimal unitProfit = discountedPrice.subtract(feePerUnit).subtract(cfg.costPrice());
+                campaignProfit = unitProfit.multiply(BigDecimal.valueOf(projectedCampaignUnits)).setScale(0, RoundingMode.HALF_UP);
+                BigDecimal marginPct = discountedPrice.compareTo(BigDecimal.ZERO) > 0
+                        ? unitProfit.multiply(HUNDRED).divide(discountedPrice, 1, RoundingMode.HALF_UP)
+                        : BigDecimal.ZERO;
+                marginStatus = unitProfit.compareTo(BigDecimal.ZERO) < 0
+                        ? "LOSS_RISK"
+                        : (marginPct.compareTo(LOW_MARGIN_THRESHOLD_PCT) < 0 ? "LOW_MARGIN" : "SAFE");
+            }
+
+            if (willStockoutDuringCampaign) {
+                stockoutRiskCount++;
+            }
+            totalExtraReorderUnits += extraReorder;
+            if (extraReorder > 0 && cfg.costPrice() != null) {
+                estimatedExtraCapital = estimatedExtraCapital.add(cfg.costPrice().multiply(BigDecimal.valueOf(extraReorder)));
+            }
+
+            outcomes.add(new WhatIfSkuOutcome(
+                    sku.skuId(),
+                    sku.skuCode(),
+                    sku.name(),
+                    sku.available(),
+                    round2(baselineVel),
+                    round2(campaignVel),
+                    projectedCampaignUnits,
+                    baselineCoverDays,
+                    simulatedCoverDays,
+                    stockoutDate,
+                    willStockoutDuringCampaign,
+                    baseReorderQty,
+                    simReorderQty,
+                    extraReorder,
+                    campaignRev,
+                    campaignProfit,
+                    marginStatus
+            ));
+        }
+
+        outcomes.sort(Comparator
+                .comparing((WhatIfSkuOutcome o) -> o.willStockoutDuringCampaign() ? 0 : 1)
+                .thenComparing(WhatIfSkuOutcome::extraReorderUnits, Comparator.reverseOrder())
+                .thenComparing(WhatIfSkuOutcome::projectedCampaignUnits, Comparator.reverseOrder())
+                .thenComparing(WhatIfSkuOutcome::skuCode));
+
+        List<WhatIfSkuOutcome> topOutcomes = (req != null && req.skuId() != null)
+                ? outcomes
+                : outcomes.stream().limit(10).toList();
+
+        return new WhatIfSimulationResponse(
+                periodDays,
+                upliftPct,
+                campaignDays,
+                discountPct,
+                feeEstimate.feeRatePct(),
+                stockoutRiskCount,
+                totalExtraReorderUnits,
+                estimatedExtraCapital.setScale(0, RoundingMode.HALF_UP),
+                topOutcomes
+        );
+    }
 
     private int loadAvailableHistoryDays(Long tenantId, LocalDate todayVn) {
         String sql = """
