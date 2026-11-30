@@ -1,0 +1,291 @@
+package com.smartomni.ai.service;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse;
+import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse.SkuAdvisorRecommendation;
+import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
+import com.smartomni.ai.dto.insights.SalesInsightsResponse;
+import com.smartomni.ai.dto.insights.ShopHealthInsightsResponse;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Service;
+
+import java.time.Clock;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * Builds a bounded, grounded JSON context pack ({@code < 12,000} chars) combining live SmartOmni
+ * Inventory Advisor snapshots, 7-day sales & deductions, Shop Health SLA, and Sales Calendar events.
+ */
+@Slf4j
+@Service
+public class AiContextBuilder {
+
+    static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    static final int MAX_CONTEXT_CHARS = 11_500;
+
+    private final InventoryAdvisorService inventoryAdvisorService;
+    private final SalesInsightsService salesInsightsService;
+    private final ShopHealthInsightsService shopHealthInsightsService;
+    private final SalesCalendarService salesCalendarService;
+    private final ObjectMapper objectMapper;
+    private final Clock clock;
+
+    @Autowired
+    public AiContextBuilder(InventoryAdvisorService inventoryAdvisorService,
+                            SalesInsightsService salesInsightsService,
+                            ShopHealthInsightsService shopHealthInsightsService,
+                            SalesCalendarService salesCalendarService,
+                            ObjectMapper objectMapper) {
+        this(inventoryAdvisorService, salesInsightsService, shopHealthInsightsService,
+                salesCalendarService, objectMapper, Clock.systemUTC());
+    }
+
+    AiContextBuilder(InventoryAdvisorService inventoryAdvisorService,
+                     SalesInsightsService salesInsightsService,
+                     ShopHealthInsightsService shopHealthInsightsService,
+                     SalesCalendarService salesCalendarService,
+                     ObjectMapper objectMapper,
+                     Clock clock) {
+        this.inventoryAdvisorService = inventoryAdvisorService;
+        this.salesInsightsService = salesInsightsService;
+        this.shopHealthInsightsService = shopHealthInsightsService;
+        this.salesCalendarService = salesCalendarService;
+        this.objectMapper = objectMapper;
+        this.clock = clock;
+    }
+
+    public BuiltContext build(Long tenantId, String userMessage, String modelName) {
+        LocalDate todayVn = clock.instant().atZone(VN_ZONE).toLocalDate();
+        Map<String, Object> pack = new LinkedHashMap<>();
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("model", modelName);
+        meta.put("asOfDateVn", todayVn.toString());
+
+        pack.put("asOfDateVn", todayVn.toString());
+        pack.put("timezone", VN_ZONE.getId());
+
+        // 1. Latest Inventory Advisor snapshot
+        AdvisorSnapshotResponse snapshot = safeCall(() -> inventoryAdvisorService.getLatestSnapshot(tenantId), null);
+        if (snapshot != null) {
+            meta.put("snapshotId", snapshot.id());
+            meta.put("snapshotPeriodDays", snapshot.periodDays());
+            meta.put("includeCalendarUplift", snapshot.includeCalendarUplift());
+            meta.put("unmappedUnits", snapshot.summary() != null ? snapshot.summary().unmappedUnits() : 0L);
+
+            Map<String, Object> snapBlock = new LinkedHashMap<>();
+            snapBlock.put("snapshotId", snapshot.id());
+            snapBlock.put("periodDays", snapshot.periodDays());
+            snapBlock.put("effectiveDays", snapshot.effectiveDays());
+            snapBlock.put("generatedAt", snapshot.generatedAt());
+            snapBlock.put("includeCalendarUplift", snapshot.includeCalendarUplift());
+            snapBlock.put("partialHistory", snapshot.partialHistory());
+            snapBlock.put("summary", snapshot.summary());
+            snapBlock.put("selectedSkus", selectRelevantSkus(snapshot.products(), userMessage));
+            pack.put("inventoryAdvisorSnapshot", snapBlock);
+        } else {
+            pack.put("inventoryAdvisorSnapshot", "NONE_CREATED_YET");
+        }
+
+        // 2. Sales & deductions (7 days)
+        SalesInsightsResponse sales = safeCall(() -> salesInsightsService.getSalesInsights(tenantId, 7), null);
+        if (sales != null) {
+            Map<String, Object> salesBlock = new LinkedHashMap<>();
+            salesBlock.put("periodDays", sales.periodDays());
+            salesBlock.put("totalSalesVnd", sales.totalSales());
+            salesBlock.put("totalOrders", sales.totalOrders());
+            salesBlock.put("totalRefundsVnd", sales.totalRefunds());
+            if (sales.shopee() != null) {
+                salesBlock.put("shopee", summarizeChannel(sales.shopee()));
+            }
+            if (sales.tiktok() != null) {
+                salesBlock.put("tiktok", summarizeChannel(sales.tiktok()));
+            }
+            pack.put("salesLast7Days", salesBlock);
+        }
+
+        // 3. Shop Health & SLA
+        ShopHealthInsightsResponse health = safeCall(() -> shopHealthInsightsService.getShopHealth(tenantId), null);
+        if (health != null) {
+            Map<String, Object> healthBlock = new LinkedHashMap<>();
+            healthBlock.put("totalDueSoon", health.totalDueSoon());
+            if (health.shopee() != null) {
+                Map<String, Object> sh = new LinkedHashMap<>();
+                sh.put("state", health.shopee().state());
+                sh.put("connected", health.shopee().connected());
+                sh.put("penaltyPoints", health.shopee().penaltyPoints());
+                sh.put("dueSoon", health.shopee().dueSoon());
+                sh.put("lateOrdersCount", health.shopee().lateOrdersCount());
+                if (health.shopee().lsr() != null) sh.put("lsrPct", health.shopee().lsr().currentPeriod());
+                if (health.shopee().nfr() != null) sh.put("nfrPct", health.shopee().nfr().currentPeriod());
+                healthBlock.put("shopee", sh);
+            }
+            if (health.tiktok() != null) {
+                Map<String, Object> tk = new LinkedHashMap<>();
+                tk.put("state", health.tiktok().state());
+                tk.put("connected", health.tiktok().connected());
+                tk.put("dueSoon", health.tiktok().dueSoon());
+                tk.put("estimatedLdrPct", health.tiktok().estimatedLdr());
+                tk.put("estimatedSfcrPct", health.tiktok().estimatedSfcr());
+                healthBlock.put("tiktok", tk);
+            }
+            pack.put("shopHealth", healthBlock);
+        }
+
+        // 4. Sales Calendar: upcoming 30d & recent 30d
+        List<CalendarEventItem> upcoming = safeCall(
+                () -> salesCalendarService.loadActiveEventsInRange(tenantId, todayVn, todayVn.plusDays(30)),
+                List.of());
+        List<CalendarEventItem> recent = safeCall(
+                () -> salesCalendarService.loadActiveEventsInRange(tenantId, todayVn.minusDays(30), todayVn.minusDays(1)),
+                List.of());
+        meta.put("upcomingEventCount", upcoming.size());
+
+        Map<String, Object> calendarBlock = new LinkedHashMap<>();
+        calendarBlock.put("upcoming30Days", upcoming.stream().limit(10).map(this::summarizeEvent).toList());
+        calendarBlock.put("recent30Days", recent.stream().limit(6).map(this::summarizeEvent).toList());
+        pack.put("salesCalendar", calendarBlock);
+
+        String contextJson = serializeBounded(pack);
+        String systemInstruction = buildSystemInstruction(contextJson);
+        Long activeSnapshotId = snapshot != null ? snapshot.id() : null;
+        return new BuiltContext(systemInstruction, activeSnapshotId, meta);
+    }
+
+    private List<Map<String, Object>> selectRelevantSkus(List<SkuAdvisorRecommendation> products, String userMessage) {
+        if (products == null || products.isEmpty()) {
+            return List.of();
+        }
+        String normalizedMsg = userMessage != null ? userMessage.toLowerCase(Locale.ROOT) : "";
+        Set<Long> seen = new LinkedHashSet<>();
+        List<SkuAdvisorRecommendation> chosen = new ArrayList<>();
+
+        // Top 10 urgent SKUs first
+        for (int i = 0; i < Math.min(10, products.size()); i++) {
+            SkuAdvisorRecommendation p = products.get(i);
+            if (seen.add(p.skuId())) {
+                chosen.add(p);
+            }
+        }
+        // Plus any SKU explicitly mentioned in the user's message
+        if (!normalizedMsg.isBlank()) {
+            for (SkuAdvisorRecommendation p : products) {
+                if (chosen.size() >= 15) break;
+                boolean matchCode = p.skuCode() != null && normalizedMsg.contains(p.skuCode().toLowerCase(Locale.ROOT));
+                boolean matchName = p.name() != null && normalizedMsg.contains(p.name().toLowerCase(Locale.ROOT));
+                if ((matchCode || matchName) && seen.add(p.skuId())) {
+                    chosen.add(p);
+                }
+            }
+        }
+
+        List<Map<String, Object>> out = new ArrayList<>(chosen.size());
+        for (SkuAdvisorRecommendation p : chosen) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("sku", p.skuCode());
+            m.put("name", p.name());
+            m.put("available", p.available());
+            m.put("unitsSold", p.unitsSold());
+            m.put("shopeeUnits", p.shopeeUnits());
+            m.put("tiktokUnits", p.tiktokUnits());
+            m.put("baselineVelocityPerDay", p.baselineVelocity());
+            m.put("eventMultiplier", p.eventMultiplier());
+            m.put("effectiveVelocityPerDay", p.effectiveVelocity());
+            m.put("coverDays", p.coverDays());
+            m.put("leadTimeDays", p.leadTimeDays());
+            m.put("safetyUnits", p.resolvedSafetyUnits());
+            m.put("moq", p.moq());
+            m.put("configSource", p.configSource());
+            m.put("reorderPoint", p.reorderPoint());
+            m.put("suggestedReorderQty", p.suggestedReorderQty());
+            m.put("trendPct", p.trendPct());
+            if (p.appliedEventNames() != null && !p.appliedEventNames().isEmpty()) {
+                m.put("appliedEvents", p.appliedEventNames());
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
+    private Map<String, Object> summarizeChannel(SalesInsightsResponse.ChannelSalesInsights ch) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("connected", ch.connected());
+        m.put("salesVnd", ch.sales());
+        m.put("orders", ch.orders());
+        m.put("aovVnd", ch.aov());
+        m.put("cancelRatePct", ch.cancelRate());
+        if (ch.deductions() != null) {
+            m.put("totalDeductionsVnd", ch.deductions().totalDeductions());
+            m.put("receivedEstimateVnd", ch.deductions().receivedEstimate());
+        }
+        return m;
+    }
+
+    private Map<String, Object> summarizeEvent(CalendarEventItem ev) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("name", ev.name());
+        m.put("source", ev.source());
+        m.put("platform", ev.platform());
+        m.put("startDate", ev.startDate().toString());
+        m.put("endDate", ev.endDate().toString());
+        m.put("appliesTo", ev.appliesTo());
+        if (ev.expectedUpliftPct() != null) {
+            m.put("expectedUpliftPct", ev.expectedUpliftPct());
+        }
+        if (ev.discountPercent() != null) {
+            m.put("discountPercent", ev.discountPercent());
+        }
+        return m;
+    }
+
+    private String serializeBounded(Map<String, Object> pack) {
+        try {
+            String json = objectMapper.writeValueAsString(pack);
+            if (json.length() <= MAX_CONTEXT_CHARS) {
+                return json;
+            }
+            return json.substring(0, MAX_CONTEXT_CHARS) + "...\"truncated\":true}";
+        } catch (Exception ex) {
+            return "{}";
+        }
+    }
+
+    private String buildSystemInstruction(String contextJson) {
+        return """
+                Bạn là SmartOmni AI Advisor — trợ lý phân tích tồn kho, doanh thu, sức khỏe shop và Lịch sale đa sàn (Shopee & TikTok Shop).
+                Quy tắc bắt buộc:
+                1. Luôn trả lời bằng tiếng Việt rõ ràng, ngắn gọn, thực tế cho chủ shop.
+                2. CHỈ trích dẫn số liệu có trong MERCHANT_CONTEXT_PACK bên dưới; tuyệt đối không bịa đặt con số hay SKU không tồn tại.
+                3. Khi nhắc đến tốc độ bán hoặc lượng nhập hàng, hãy phân biệt rõ tốc độ bán gốc (baselineVelocityPerDay) và tốc độ đã tính hệ số Lịch sale (effectiveVelocityPerDay / eventMultiplier) nếu có.
+                4. Nếu một SKU đang dùng configSource = "SYSTEM_DEFAULT", hãy lưu ý nhẹ rằng chủ shop có thể tinh chỉnh thời gian nhập/tồn an toàn/MOQ trong mục "Tham số nhập hàng".
+                5. Nếu unmappedUnits > 0, hãy nhắc rằng có sản phẩm chưa đối chiếu SKU nên số liệu theo SKU có thể chưa bao gồm phần đó.
+                6. Không bao giờ khẳng định một sự kiện trên Lịch sale SmartOmni đã được đăng ký tự động trên Shopee Seller Center hoặc TikTok Shop Seller Center.
+                7. Nếu chưa có snapshot (inventoryAdvisorSnapshot = "NONE_CREATED_YET"), hãy gợi ý chủ shop nhấn "Tạo phân tích" trước để có dữ liệu SKU đầy đủ.
+
+                MERCHANT_CONTEXT_PACK:
+                """ + contextJson;
+    }
+
+    private <T> T safeCall(java.util.function.Supplier<T> supplier, T fallback) {
+        try {
+            return supplier.get();
+        } catch (Exception ex) {
+            log.debug("Optional AI context source unavailable: {}", ex.getMessage());
+            return fallback;
+        }
+    }
+
+    public record BuiltContext(
+            String systemInstruction,
+            Long activeSnapshotId,
+            Map<String, Object> contextMeta
+    ) {}
+}
