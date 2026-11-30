@@ -181,6 +181,9 @@ public class SalesInsightsService {
         BigDecimal confirmedRefunds = loadConfirmedRefunds(tenantId, platform, start, end);
         List<OrderBucket> orderSeries = buildOrderBuckets(buckets, currentOrders);
         DeductionsBreakdown deductions = loadDeductions(tenantId, platform, start, end, sales, confirmedRefunds, eligibleCount);
+        BigDecimal channelRefunds = confirmedRefunds.compareTo(BigDecimal.ZERO) > 0
+                ? confirmedRefunds
+                : (deductions.buyerRefunds() != null ? deductions.buyerRefunds() : BigDecimal.ZERO);
 
         List<TopProductItem> allProducts = loadTopProducts(tenantId, platform, start, end);
         List<TopProductItem> top10 = new ArrayList<>();
@@ -204,7 +207,7 @@ public class SalesInsightsService {
                 sales,
                 eligibleCount,
                 aov,
-                confirmedRefunds,
+                channelRefunds,
                 cancelRate,
                 trendPct,
                 orderSeries,

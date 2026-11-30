@@ -142,4 +142,26 @@ class SalesInsightsServiceTest {
         assertTrue(res.tiktok().deductions().estimated());
         assertEquals(new BigDecimal("32200"), res.tiktok().deductions().platformFees());
     }
+
+    @Test
+    void fallsBackChannelAndTotalRefundsToSnapshotBuyerRefundsWhenReturnsTableIsEmpty() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        Clock fixed = Clock.fixed(Instant.parse("2026-11-28T03:00:00Z"), Clock.systemUTC().getZone());
+        SalesInsightsService service = new SalesInsightsService(jdbc, fixed);
+
+        doNothing().when(jdbc).query(anyString(), any(SqlParameterSource.class), any(RowCallbackHandler.class));
+        when(jdbc.query(anyString(), any(SqlParameterSource.class), any(RowMapper.class))).thenReturn(List.of());
+        when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), eq(BigDecimal.class))).thenReturn(BigDecimal.ZERO);
+        when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), any(RowMapper.class)))
+                .thenReturn(new SalesInsightsResponse.DeductionsBreakdown(
+                        new BigDecimal("10000"), BigDecimal.ZERO, new BigDecimal("754000"), BigDecimal.ZERO, BigDecimal.ZERO,
+                        new BigDecimal("764000"), BigDecimal.ZERO, false, 2L))
+                .thenReturn(new SalesInsightsResponse.DeductionsBreakdown(
+                        null, null, BigDecimal.ZERO, null, null, BigDecimal.ZERO, BigDecimal.ZERO, true, 0L));
+
+        SalesInsightsResponse res = service.getSalesInsights(1L, 30);
+
+        assertEquals(new BigDecimal("754000"), res.shopee().refunds());
+        assertEquals(new BigDecimal("754000"), res.totalRefunds());
+    }
 }
