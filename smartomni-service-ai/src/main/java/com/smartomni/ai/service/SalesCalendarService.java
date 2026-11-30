@@ -123,25 +123,17 @@ public class SalesCalendarService {
         }
         List<CalendarEventItem> out = new ArrayList<>();
         for (LivePromotionItem p : livePromos) {
+            if ("VOUCHER".equalsIgnoreCase(p.promoType()) || "COUPON".equalsIgnoreCase(p.promoType())) {
+                continue;
+            }
             LocalDate s = p.startTime() != null ? p.startTime().atZone(VN_ZONE).toLocalDate() : today;
             LocalDate e = p.endTime() != null ? p.endTime().atZone(VN_ZONE).toLocalDate() : s;
             if (e.isBefore(s)) e = s;
             if (e.isBefore(monthStart) || s.isAfter(monthEnd)) {
                 continue;
             }
-            String kind = p.livestream()
-                    ? "Livestream sàn"
-                    : ("VOUCHER".equalsIgnoreCase(p.promoType()) || "COUPON".equalsIgnoreCase(p.promoType())
-                            ? "Voucher sàn"
-                            : "Khuyến mãi sàn");
-            StringBuilder details = new StringBuilder("Đồng bộ chỉ đọc từ sàn");
-            if (p.code() != null && !p.code().isBlank()) {
-                details.append(" · Mã: ").append(p.code());
-            }
-            if (p.usageQuantity() != null && p.usageQuantity() > 0) {
-                int used = p.currentUsage() != null ? p.currentUsage() : 0;
-                details.append(" · Đã dùng ").append(used).append("/").append(p.usageQuantity());
-            }
+            String kind = p.livestream() ? "Livestream sàn" : "Khuyến mãi sàn";
+            String details = "Đồng bộ chỉ đọc từ sàn";
             out.add(new CalendarEventItem(
                     "live:" + p.externalKey(),
                     null,
@@ -157,7 +149,7 @@ public class SalesCalendarService {
                     null,
                     "ALL",
                     List.of(),
-                    details.toString(),
+                    details,
                     "JOIN",
                     e.isBefore(today),
                     !today.isBefore(s) && !today.isAfter(e)

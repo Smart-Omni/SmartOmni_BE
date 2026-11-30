@@ -54,11 +54,10 @@ class Phase2AdvisorDiagnosticsTest {
         var month = service.getMonth(1L, 2026, 11);
 
         var liveEvents = month.events().stream().filter(e -> "marketplace_live".equals(e.source())).toList();
-        assertEquals(2, liveEvents.size());
-        // Sorted by startDate: Nov 14 (TikTok coupon) then Nov 15 (Shopee livestream)
-        assertEquals("Voucher sàn", liveEvents.get(0).kind());
-        assertTrue(liveEvents.get(0).details().contains("TT20K"));
-        assertEquals("Livestream sàn", liveEvents.get(1).kind());
+        assertEquals(1, liveEvents.size());
+        // Vouchers/coupons are excluded from the calendar; only discount/livestream events appear
+        assertEquals("Livestream sàn", liveEvents.get(0).kind());
+        assertEquals("Live Deal Tối Thứ 6", liveEvents.get(0).name());
     }
 
     @Test
