@@ -44,6 +44,7 @@ public class AiChatService {
     private final AiContextBuilder contextBuilder;
     private final GeminiLlmClient geminiLlmClient;
     private final InventoryAdvisorService inventoryAdvisorService;
+    private final AiChatGuard chatGuard;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
@@ -52,8 +53,9 @@ public class AiChatService {
                          AiContextBuilder contextBuilder,
                          GeminiLlmClient geminiLlmClient,
                          InventoryAdvisorService inventoryAdvisorService,
+                         AiChatGuard chatGuard,
                          ObjectMapper objectMapper) {
-        this(jdbc, contextBuilder, geminiLlmClient, inventoryAdvisorService, objectMapper, Clock.systemUTC());
+        this(jdbc, contextBuilder, geminiLlmClient, inventoryAdvisorService, chatGuard, objectMapper, Clock.systemUTC());
     }
 
     AiChatService(NamedParameterJdbcTemplate jdbc,
@@ -62,10 +64,21 @@ public class AiChatService {
                   InventoryAdvisorService inventoryAdvisorService,
                   ObjectMapper objectMapper,
                   Clock clock) {
+        this(jdbc, contextBuilder, geminiLlmClient, inventoryAdvisorService, null, objectMapper, clock);
+    }
+
+    AiChatService(NamedParameterJdbcTemplate jdbc,
+                  AiContextBuilder contextBuilder,
+                  GeminiLlmClient geminiLlmClient,
+                  InventoryAdvisorService inventoryAdvisorService,
+                  AiChatGuard chatGuard,
+                  ObjectMapper objectMapper,
+                  Clock clock) {
         this.jdbc = jdbc;
         this.contextBuilder = contextBuilder;
         this.geminiLlmClient = geminiLlmClient;
         this.inventoryAdvisorService = inventoryAdvisorService;
+        this.chatGuard = chatGuard;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -153,7 +166,14 @@ public class AiChatService {
         }
 
         BuiltContext built = contextBuilder.build(tenantId, userText, geminiLlmClient.getModelName());
-        String assistantText = geminiLlmClient.generateReply(built.systemInstruction(), recentHistory, userText);
+        String assistantText;
+        var blockedRefusal = chatGuard != null ? chatGuard.checkUserInput(userText) : java.util.Optional.<String>empty();
+        if (blockedRefusal.isPresent()) {
+            assistantText = blockedRefusal.get();
+        } else {
+            String rawReply = geminiLlmClient.generateReply(built.systemInstruction(), recentHistory, userText);
+            assistantText = chatGuard != null ? chatGuard.sanitizeOutput(rawReply) : rawReply;
+        }
 
         Instant userTime = clock.instant();
         Instant assistantTime = userTime.plusMillis(1);
