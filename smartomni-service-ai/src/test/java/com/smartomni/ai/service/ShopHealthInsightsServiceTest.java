@@ -91,6 +91,9 @@ class ShopHealthInsightsServiceTest {
         assertEquals("Vận chuyển / nền tảng hủy", ShopHealthInsightsService.classifyCancelReason("SYSTEM", "LOGISTICS_PICKUP_FAILED"));
         assertEquals("Người mua đổi ý", ShopHealthInsightsService.classifyCancelReason("BUYER", "CHANGED_MIND"));
         assertEquals("Sản phẩm lỗi / hư hỏng", ShopHealthInsightsService.classifyReturnReason("PHYSICAL_DMG"));
+        assertEquals("Sản phẩm lỗi / hư hỏng", ShopHealthInsightsService.classifyReturnReason("DAMAGED_FAULTY"));
+        assertEquals("Không đúng mô tả", ShopHealthInsightsService.classifyReturnReason("NOT_AS_DESCRIBED"));
         assertEquals("Giao sai / thiếu sản phẩm", ShopHealthInsightsService.classifyReturnReason("ITEM_MISSING"));
+        assertEquals("Người mua đổi ý / khác", ShopHealthInsightsService.classifyReturnReason("CHANGE_OF_MIND"));
     }
 }

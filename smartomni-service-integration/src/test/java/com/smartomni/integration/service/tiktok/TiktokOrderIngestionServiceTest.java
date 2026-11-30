@@ -393,4 +393,19 @@ class TiktokOrderIngestionServiceTest {
         assertEquals("SELLER", payloadWithFallback.getCancelBy());
         assertEquals("OUT_OF_STOCK", payloadWithFallback.getCancelReason());
     }
+
+    @Test
+    @DisplayName("Map rts_sla_time sang slaDeadlineEpochSec trên WebhookOrderPayload")
+    void ingestOrder_mapsRtsSlaTime() {
+        long rtsSlaEpoch = CREATE_TIME + 48 * 3600L;
+        TiktokOrderDetailResponse order = TiktokOrderDetailResponse.builder()
+                .orderId(ORDER_ID)
+                .orderStatus("AWAITING_SHIPMENT")
+                .createTime(CREATE_TIME)
+                .rtsSlaTime(rtsSlaEpoch)
+                .build();
+
+        WebhookOrderPayload payload = ingestionService.ingestOrder(TENANT_ID, order);
+        assertEquals(rtsSlaEpoch, payload.getSlaDeadlineEpochSec());
+    }
 }

@@ -293,6 +293,7 @@ public class TiktokOrderIngestionService {
                 .trackingNumber(order.getTrackingNumber())
                 .shippingProvider(order.getShippingProvider())
                 .platformUpdateTime(epochSeconds(order.getUpdateTime()))
+                .slaDeadlineEpochSec(epochSeconds(order.getRtsSlaTime()))
                 .reconciliationReason(unmappedSku ? RECONCILIATION_SKU_UNMAPPED : null)
                 .source(source)
                 .platformRtsTime(epochSeconds(order.getRtsTime()))

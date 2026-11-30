@@ -37,20 +37,29 @@ public class TiktokOrderSyncService {
     private final TiktokOrderIngestionService ingestionService;
     private final TiktokTrackingEnricher trackingEnricher;
     private final com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService;
+    private final com.smartomni.integration.scheduler.TiktokAftersalePollingScheduler aftersalePollingScheduler;
 
     public TiktokOrderSyncService(TiktokOrderClient orderClient, TiktokOrderIngestionService ingestionService,
                                   TiktokTrackingEnricher trackingEnricher) {
-        this(orderClient, ingestionService, trackingEnricher, null);
+        this(orderClient, ingestionService, trackingEnricher, null, null);
+    }
+
+    public TiktokOrderSyncService(TiktokOrderClient orderClient, TiktokOrderIngestionService ingestionService,
+                                  TiktokTrackingEnricher trackingEnricher,
+                                  com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService) {
+        this(orderClient, ingestionService, trackingEnricher, financeSyncService, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public TiktokOrderSyncService(TiktokOrderClient orderClient, TiktokOrderIngestionService ingestionService,
                                   TiktokTrackingEnricher trackingEnricher,
-                                  com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService) {
+                                  com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService,
+                                  com.smartomni.integration.scheduler.TiktokAftersalePollingScheduler aftersalePollingScheduler) {
         this.orderClient = orderClient;
         this.ingestionService = ingestionService;
         this.trackingEnricher = trackingEnricher;
         this.financeSyncService = financeSyncService;
+        this.aftersalePollingScheduler = aftersalePollingScheduler;
     }
 
     public TiktokOrderSyncResponse syncOrders(MarketplaceConnection connection, Long fromDate, Long toDate) {
@@ -75,6 +84,14 @@ public class TiktokOrderSyncService {
                 failed++;
                 log.error("Could not enqueue TikTok order {} for tenant {}: {}",
                         order.getOrderId(), connection.getTenantId(), ex.getMessage());
+            }
+        }
+
+        if (aftersalePollingScheduler != null) {
+            try {
+                aftersalePollingScheduler.syncReturns(connection, fromDate, toDate);
+            } catch (Exception ex) {
+                log.warn("TikTok return backfill failed for connection {}: {}", connection.getId(), ex.getMessage());
             }
         }
 

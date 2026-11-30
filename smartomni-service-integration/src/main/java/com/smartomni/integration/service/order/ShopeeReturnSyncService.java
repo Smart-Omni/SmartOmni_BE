@@ -166,4 +166,38 @@ public class ShopeeReturnSyncService {
                 .items(items)
                 .build();
     }
+
+    /**
+     * Backfills all return/refund requests for a Shopee connection via {@code get_return_list}.
+     */
+    public int syncReturnsBatch(MarketplaceConnection connection) {
+        if (connection == null || connection.getId() == null || connection.getTenantId() == null) {
+            return 0;
+        }
+        int synced = 0;
+        final int pageSize = 50;
+        final int maxPages = 20;
+        for (int pageNo = 0; pageNo < maxPages; pageNo++) {
+            ShopeeReturnsClient.ReturnListResult page = returnsClient.getReturnList(connection.getId(), pageNo, pageSize, null);
+            if (page == null || page.returnList() == null || page.returnList().isEmpty()) {
+                break;
+            }
+            for (ShopeeReturnsClient.ReturnSummary summary : page.returnList()) {
+                if (summary.returnSn() == null || summary.returnSn().isBlank()) {
+                    continue;
+                }
+                try {
+                    syncReturn(connection.getTenantId(), connection.getShopId(), summary.orderSn(), summary.returnSn());
+                    synced++;
+                } catch (Exception ex) {
+                    log.warn("Failed to sync Shopee return {}: {}", summary.returnSn(), ex.getMessage());
+                }
+            }
+            if (!page.more()) {
+                break;
+            }
+        }
+        log.info("Backfilled {} Shopee returns for tenant={} connection={}", synced, connection.getTenantId(), connection.getId());
+        return synced;
+    }
 }

@@ -29,18 +29,26 @@ public class ShopeeOrderSyncService {
     private final ShopeeOrderMapper orderMapper;
     private final RabbitTemplate rabbitTemplate;
     private final com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService;
+    private final ShopeeReturnSyncService returnSyncService;
 
     public ShopeeOrderSyncService(ShopeeOrderClient orderClient, ShopeeOrderMapper orderMapper, RabbitTemplate rabbitTemplate) {
-        this(orderClient, orderMapper, rabbitTemplate, null);
+        this(orderClient, orderMapper, rabbitTemplate, null, null);
+    }
+
+    public ShopeeOrderSyncService(ShopeeOrderClient orderClient, ShopeeOrderMapper orderMapper, RabbitTemplate rabbitTemplate,
+                                  com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService) {
+        this(orderClient, orderMapper, rabbitTemplate, financeSyncService, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
     public ShopeeOrderSyncService(ShopeeOrderClient orderClient, ShopeeOrderMapper orderMapper, RabbitTemplate rabbitTemplate,
-                                  com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService) {
+                                  com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService,
+                                  ShopeeReturnSyncService returnSyncService) {
         this.orderClient = orderClient;
         this.orderMapper = orderMapper;
         this.rabbitTemplate = rabbitTemplate;
         this.financeSyncService = financeSyncService;
+        this.returnSyncService = returnSyncService;
     }
 
     /**
@@ -109,6 +117,14 @@ public class ShopeeOrderSyncService {
                 break;
             }
             cursor = next;
+        }
+
+        if (returnSyncService != null) {
+            try {
+                returnSyncService.syncReturnsBatch(connection);
+            } catch (Exception ex) {
+                log.warn("Shopee return batch backfill failed for connection {}: {}", connection.getId(), ex.getMessage());
+            }
         }
 
         return synced;

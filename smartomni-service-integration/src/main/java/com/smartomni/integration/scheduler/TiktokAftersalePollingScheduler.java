@@ -91,9 +91,22 @@ public class TiktokAftersalePollingScheduler {
 
     /** @return number of returns applied */
     public int pollReturns(MarketplaceConnection connection) {
+        long to = Instant.now().getEpochSecond();
+        long from = windowStart(connection, TiktokSyncCheckpointStore.RETURNS, to);
+        return syncReturnsWindow(connection, from, to, true);
+    }
+
+    private static final long DEFAULT_BACKFILL_SECONDS = 30L * 24 * 3600;
+
+    /** Backfills returns for an explicit time window (defaults to last 30 days when null). */
+    public int syncReturns(MarketplaceConnection connection, Long fromDate, Long toDate) {
+        long to = toDate != null ? toDate : Instant.now().getEpochSecond();
+        long from = fromDate != null ? fromDate : Math.max(0, to - DEFAULT_BACKFILL_SECONDS);
+        return syncReturnsWindow(connection, from, to, false);
+    }
+
+    private int syncReturnsWindow(MarketplaceConnection connection, long from, long to, boolean advanceCheckpoint) {
         try (var scope = TenantContext.openScope(connection.getTenantId(), WORKER_ROLE, null)) {
-            long to = Instant.now().getEpochSecond();
-            long from = windowStart(connection, TiktokSyncCheckpointStore.RETURNS, to);
             if (from >= to) return 0;
             int applied = 0;
             boolean complete = true;
@@ -116,7 +129,7 @@ public class TiktokAftersalePollingScheduler {
                 token = response == null ? null : blankToNull(response.getNextPageToken());
                 if (token == null || !seen.add(token)) break;
             }
-            if (complete) {
+            if (advanceCheckpoint && complete) {
                 checkpoints.advance(connection.getTenantId(), connection.getId(), TiktokSyncCheckpointStore.RETURNS, to);
             }
             return applied;
