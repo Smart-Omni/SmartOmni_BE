@@ -284,6 +284,7 @@ public class SalesInsightsService {
                        SUM(COALESCE(s.seller_shipping_cost, 0)) AS seller_shipping_cost,
                        SUM(COALESCE(s.seller_return_refund, 0)) AS seller_return_refund,
                        SUM(COALESCE(s.reverse_shipping_fee, 0)) AS reverse_shipping_fee,
+                       SUM(COALESCE(s.tax_amount, 0)) AS tax_amount,
                        SUM(COALESCE(s.other_adjustments, 0)) AS other_adjustments,
                        BOOL_OR(s.estimated) AS any_estimated
                 FROM order_finance_snapshots s
@@ -309,7 +310,7 @@ public class SalesInsightsService {
                 BigDecimal refundsOnly = confirmedRefunds;
                 BigDecimal estimate = sales.subtract(refundsOnly).max(BigDecimal.ZERO);
                 return new DeductionsBreakdown(
-                        null, null, refundsOnly, null, null,
+                        null, null, refundsOnly, null, null, null,
                         refundsOnly, estimate, true, 0L
                 );
             }
@@ -318,8 +319,9 @@ public class SalesInsightsService {
             BigDecimal snapRefunds = nz(rs.getBigDecimal("seller_return_refund"));
             BigDecimal buyerRefunds = snapRefunds.compareTo(BigDecimal.ZERO) > 0 ? snapRefunds : confirmedRefunds;
             BigDecimal reverseShipping = nz(rs.getBigDecimal("reverse_shipping_fee"));
+            BigDecimal taxAmount = nz(rs.getBigDecimal("tax_amount"));
             BigDecimal otherAdj = nz(rs.getBigDecimal("other_adjustments"));
-            BigDecimal totalDeductions = platformFees.add(shippingCost).add(buyerRefunds).add(reverseShipping).add(otherAdj);
+            BigDecimal totalDeductions = platformFees.add(shippingCost).add(buyerRefunds).add(reverseShipping).add(taxAmount).add(otherAdj);
             BigDecimal receivedEstimate = sales.subtract(totalDeductions).max(BigDecimal.ZERO);
             boolean partialOrEstimated = rs.getBoolean("any_estimated") || snapCount < eligibleCount;
             return new DeductionsBreakdown(
@@ -327,6 +329,7 @@ public class SalesInsightsService {
                     shippingCost,
                     buyerRefunds,
                     reverseShipping,
+                    taxAmount,
                     otherAdj,
                     totalDeductions,
                     receivedEstimate,

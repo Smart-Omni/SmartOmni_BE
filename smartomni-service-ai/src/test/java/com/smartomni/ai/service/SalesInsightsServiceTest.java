@@ -40,7 +40,7 @@ class SalesInsightsServiceTest {
         when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), eq(BigDecimal.class))).thenReturn(BigDecimal.ZERO);
         when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), any(RowMapper.class)))
                 .thenReturn(new SalesInsightsResponse.DeductionsBreakdown(
-                        new BigDecimal("10000"), new BigDecimal("5000"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
+                        new BigDecimal("10000"), new BigDecimal("5000"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
                         new BigDecimal("15000"), BigDecimal.ZERO, false, 1L));
 
         SalesInsightsResponse res = service.getSalesInsights(1L, 7);
@@ -70,7 +70,7 @@ class SalesInsightsServiceTest {
         when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), eq(BigDecimal.class))).thenReturn(BigDecimal.ZERO);
         when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), any(RowMapper.class)))
                 .thenReturn(new SalesInsightsResponse.DeductionsBreakdown(
-                        null, null, BigDecimal.ZERO, null, null, BigDecimal.ZERO, BigDecimal.ZERO, true, 0L));
+                        null, null, BigDecimal.ZERO, null, null, null, BigDecimal.ZERO, BigDecimal.ZERO, true, 0L));
 
         SalesInsightsResponse res = service.getSalesInsights(1L, 7, from, to);
         assertEquals(2, res.periodDays());
@@ -89,7 +89,7 @@ class SalesInsightsServiceTest {
         when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), eq(BigDecimal.class))).thenReturn(BigDecimal.ZERO);
         when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), any(RowMapper.class)))
                 .thenReturn(new SalesInsightsResponse.DeductionsBreakdown(
-                        null, null, BigDecimal.ZERO, null, null, BigDecimal.ZERO, BigDecimal.ZERO, true, 0L));
+                        null, null, BigDecimal.ZERO, null, null, null, BigDecimal.ZERO, BigDecimal.ZERO, true, 0L));
 
         SalesInsightsResponse res365 = service.getSalesInsights(1L, 365);
         assertEquals(365, res365.periodDays());
@@ -131,7 +131,8 @@ class SalesInsightsServiceTest {
             when(rs.getBigDecimal("seller_shipping_cost")).thenReturn(new BigDecimal("5000"));
             when(rs.getBigDecimal("seller_return_refund")).thenReturn(BigDecimal.ZERO);
             when(rs.getBigDecimal("reverse_shipping_fee")).thenReturn(BigDecimal.ZERO);
-            when(rs.getBigDecimal("other_adjustments")).thenReturn(new BigDecimal("4200"));
+            when(rs.getBigDecimal("tax_amount")).thenReturn(new BigDecimal("4200"));
+            when(rs.getBigDecimal("other_adjustments")).thenReturn(BigDecimal.ZERO);
             when(rs.getBoolean("any_estimated")).thenReturn(false);
             return mapper.mapRow(rs, 0);
         });
@@ -154,10 +155,10 @@ class SalesInsightsServiceTest {
         when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), eq(BigDecimal.class))).thenReturn(BigDecimal.ZERO);
         when(jdbc.queryForObject(anyString(), any(SqlParameterSource.class), any(RowMapper.class)))
                 .thenReturn(new SalesInsightsResponse.DeductionsBreakdown(
-                        new BigDecimal("10000"), BigDecimal.ZERO, new BigDecimal("754000"), BigDecimal.ZERO, BigDecimal.ZERO,
+                        new BigDecimal("10000"), BigDecimal.ZERO, new BigDecimal("754000"), BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO,
                         new BigDecimal("764000"), BigDecimal.ZERO, false, 2L))
                 .thenReturn(new SalesInsightsResponse.DeductionsBreakdown(
-                        null, null, BigDecimal.ZERO, null, null, BigDecimal.ZERO, BigDecimal.ZERO, true, 0L));
+                        null, null, BigDecimal.ZERO, null, null, null, BigDecimal.ZERO, BigDecimal.ZERO, true, 0L));
 
         SalesInsightsResponse res = service.getSalesInsights(1L, 30);
 

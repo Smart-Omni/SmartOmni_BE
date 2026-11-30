@@ -50,14 +50,15 @@ public record SalesInsightsResponse(
     ) {}
 
     /**
-     * Five canonical deduction buckets matching the unified FE "Khoản trừ" legend order:
-     * 1. Phí sàn, 2. Vận chuyển shop chịu, 3. Tiền hoàn cho khách, 4. Phí ship hàng hoàn, 5. Phí khác / điều chỉnh.
+     * Six canonical deduction buckets matching the unified FE "Khoản trừ" legend order:
+     * 1. Phí sàn, 2. Vận chuyển shop chịu, 3. Tiền hoàn cho khách, 4. Phí ship hàng hoàn, 5. Thuế, 6. Phí khác / điều chỉnh.
      */
     public record DeductionsBreakdown(
             BigDecimal platformFees,
             BigDecimal sellerShippingCost,
             BigDecimal buyerRefunds,
             BigDecimal reverseShippingFee,
+            BigDecimal taxAmount,
             BigDecimal otherAdjustments,
             BigDecimal totalDeductions,
             BigDecimal receivedEstimate,

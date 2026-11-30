@@ -81,7 +81,8 @@ class MarketplaceFinanceSyncServiceTest {
         assertEquals("TIKTOK_SHOP", req.getPlatform());
         assertEquals("SETTLED", req.getSettlementStatus());
         assertEquals(new BigDecimal("15625"), req.getPlatformFees());
-        assertEquals(new BigDecimal("3000"), req.getOtherAdjustments());
+        assertEquals(new BigDecimal("3000"), req.getTaxAmount());
+        assertEquals(BigDecimal.ZERO, req.getOtherAdjustments());
         assertEquals(new BigDecimal("5000"), req.getSellerShippingCost());
         assertEquals(new BigDecimal("20000"), req.getReverseShippingFee());
         assertEquals(new BigDecimal("156375"), req.getSellerSettlement());
@@ -153,8 +154,9 @@ class MarketplaceFinanceSyncServiceTest {
         // platformFees = 11200 + 18000 + 3000 = 32200
         assertEquals(new BigDecimal("32200"), req.getPlatformFees());
         assertEquals(new BigDecimal("3000"), req.getServiceFee());
-        // positive adjustment_amount (+5000) is a seller credit, NOT added to otherAdjustments; only tax (2800 + 1400 = 4200)
-        assertEquals(new BigDecimal("4200"), req.getOtherAdjustments());
+        // positive adjustment_amount (+5000) is a seller credit, NOT added to otherAdjustments; tax (2800 + 1400 = 4200) is stored in taxAmount
+        assertEquals(new BigDecimal("4200"), req.getTaxAmount());
+        assertEquals(BigDecimal.ZERO, req.getOtherAdjustments());
         assertEquals(new BigDecimal("5000"), req.getSellerShippingCost());
         assertEquals(new BigDecimal("290000"), req.getBuyerPayment());
         assertEquals(new BigDecimal("243600"), req.getSellerSettlement());
