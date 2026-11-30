@@ -87,6 +87,9 @@ public class TiktokOrderDetailResponse {
     @JsonProperty("cancel_reason")
     private String cancelReason;
 
+    @JsonProperty("cancellation_initiator")
+    private String cancellationInitiator;
+
     @JsonProperty("cancel_user")
     private String cancelUser;
 

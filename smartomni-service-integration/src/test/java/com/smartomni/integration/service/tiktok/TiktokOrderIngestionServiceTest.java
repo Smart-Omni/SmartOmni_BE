@@ -363,4 +363,34 @@ class TiktokOrderIngestionServiceTest {
         assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, exception.getHttpStatus());
         assertEquals("QUEUE_PUBLISH_FAILED", exception.getErrorCode());
     }
+
+    @Test
+    @DisplayName("Map cancellation_initiator (fallback cancel_user) và cancel_reason sang WebhookOrderPayload")
+    void ingestOrder_mapsCancellationInitiatorAndCancelReason() {
+        TiktokOrderDetailResponse orderWithInitiator = TiktokOrderDetailResponse.builder()
+                .orderId(ORDER_ID)
+                .orderStatus("CANCELLED")
+                .createTime(CREATE_TIME)
+                .cancellationInitiator("buyer")
+                .cancelUser("system")
+                .cancelReason("CHANGED_MIND")
+                .build();
+
+        WebhookOrderPayload payloadWithInitiator = ingestionService.ingestOrder(TENANT_ID, orderWithInitiator);
+        assertEquals("BUYER", payloadWithInitiator.getCancelBy());
+        assertEquals("CHANGED_MIND", payloadWithInitiator.getCancelReason());
+
+        TiktokOrderDetailResponse orderWithCancelUserFallback = TiktokOrderDetailResponse.builder()
+                .orderId(ORDER_ID)
+                .orderStatus("CANCELLED")
+                .createTime(CREATE_TIME)
+                .cancellationInitiator(null)
+                .cancelUser("seller")
+                .cancelReason("OUT_OF_STOCK")
+                .build();
+
+        WebhookOrderPayload payloadWithFallback = ingestionService.ingestOrder(TENANT_ID, orderWithCancelUserFallback);
+        assertEquals("SELLER", payloadWithFallback.getCancelBy());
+        assertEquals("OUT_OF_STOCK", payloadWithFallback.getCancelReason());
+    }
 }

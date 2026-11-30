@@ -299,6 +299,8 @@ public class TiktokOrderIngestionService {
                 .platformCollectionTime(epochSeconds(order.getCollectionTime()))
                 .platformDeliveryTime(epochSeconds(order.getDeliveryTime()))
                 .platformCancelTime(epochSeconds(order.getCancelTime()))
+                .cancelBy(normalizeCancelBy(firstNonBlank(order.getCancellationInitiator(), order.getCancelUser())))
+                .cancelReason(blankToNull(order.getCancelReason()))
                 .items(items)
                 .build();
 
@@ -348,6 +350,23 @@ public class TiktokOrderIngestionService {
             return null;
         }
         return value > 100_000_000_000L ? value / 1000 : value;
+    }
+
+    private static String normalizeCancelBy(String cancelBy) {
+        if (cancelBy == null || cancelBy.isBlank()) {
+            return null;
+        }
+        return cancelBy.trim().toUpperCase(java.util.Locale.ROOT);
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        if (a != null && !a.isBlank()) return a.trim();
+        if (b != null && !b.isBlank()) return b.trim();
+        return null;
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.trim();
     }
 
     private String buildShippingAddress(TiktokOrderDetailResponse.RecipientAddress addr) {
