@@ -222,3 +222,26 @@ BEGIN
 END $$;
 
 COMMIT;
+
+-- Default SUPER_ADMIN demo account (Password: Admin@123)
+INSERT INTO users (
+  tenant_id,
+  email,
+  password_hash,
+  full_name,
+  role,
+  status,
+  failed_login_attempts,
+  token_version
+)
+VALUES (
+  NULL,
+  'superadmin@smartomni.vn',
+  '$2a$10$AofOSRLlrzlbuRSnuGoTs.7oup0SfQ1Hfd8xYNuPndl1brE3vICuu',
+  'SmartOmni Super Admin',
+  'super_admin',
+  'active',
+  0,
+  0
+)
+ON CONFLICT (email) DO NOTHING;

@@ -51,26 +51,3 @@ CROSS JOIN (
 ) AS ff(feature_key)
 WHERE sp.name IN ('FREE', 'PRO')
 ON CONFLICT (plan_id, feature_key) DO NOTHING;
-
--- 6. Seed tài khoản SUPER_ADMIN mặc định (mật khẩu: Admin@123, BCrypt strength 10)
-INSERT INTO users (
-  tenant_id,
-  email,
-  password_hash,
-  full_name,
-  role,
-  status,
-  failed_login_attempts,
-  token_version
-)
-VALUES (
-  NULL,
-  'superadmin@smartomni.vn',
-  '$2a$10$AofOSRLlrzlbuRSnuGoTs.7oup0SfQ1Hfd8xYNuPndl1brE3vICuu',
-  'SmartOmni Super Admin',
-  'super_admin',
-  'active',
-  0,
-  0
-)
-ON CONFLICT (email) DO NOTHING;
