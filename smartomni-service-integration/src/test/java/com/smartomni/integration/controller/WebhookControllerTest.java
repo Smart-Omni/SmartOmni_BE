@@ -232,4 +232,67 @@ class WebhookControllerTest {
         assertEquals("OK", response.getBody());
         verify(rabbitTemplate).convertAndSend(anyString(), eq("order.incoming"), eq(payload));
     }
+
+    @Test
+    @DisplayName("Global Shopee Webhook (/webhook/shopee): resolves tenant from shop_id and dispatches on valid signature")
+    void receiveGlobalShopeeWebhook_Valid_ResolvesTenantAndDispatches() {
+        when(request.getRequestURL()).thenReturn(new StringBuffer("https://smartomni.ap.vn/webhook/shopee"));
+        when(request.getRequestURI()).thenReturn("/webhook/shopee");
+        when(repository.findFirstByPlatformAndShopIdAndStatusNotOrderByIdAsc(
+                MarketplaceConnection.Platform.SHOPEE,
+                "727720655",
+                MarketplaceConnection.ConnectionStatus.DISCONNECTED
+        )).thenReturn(Optional.of(shopeeConnection));
+        when(shopeeWebhookValidator.isValidSignature(any(), any(), any(), any(), any())).thenReturn(true);
+        when(shopeeWebhookValidator.isTimestampValid(any())).thenReturn(true);
+
+        String payload = "{\"code\":3,\"shop_id\":727720655,\"partner_id\":1001141,\"timestamp\":1760000000,\"data\":{\"ordersn\":\"ORD-1\"}}";
+
+        ResponseEntity<String> response = controller.receiveGlobalShopeeWebhook(
+                "valid-hmac-sig",
+                null,
+                request,
+                payload
+        );
+
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertTrue(response.getBody().contains("success"));
+        verify(shopeeWebhookDispatcher).dispatch(eq(1L), any(ShopeeWebhookEvent.class), eq(payload));
+    }
+
+    @Test
+    @DisplayName("Global Shopee Webhook (/webhook/shopee): returns 404 when shop_id is not connected")
+    void receiveGlobalShopeeWebhook_UnknownShop_Returns404() {
+        when(repository.findFirstByPlatformAndShopIdAndStatusNotOrderByIdAsc(
+                MarketplaceConnection.Platform.SHOPEE,
+                "999999",
+                MarketplaceConnection.ConnectionStatus.DISCONNECTED
+        )).thenReturn(Optional.empty());
+
+        ResponseEntity<String> response = controller.receiveGlobalShopeeWebhook(
+                "sig",
+                null,
+                request,
+                "{\"code\":3,\"shop_id\":999999}"
+        );
+
+        assertEquals(HttpStatus.NOT_FOUND, response.getStatusCode());
+        assertTrue(response.getBody().contains("UNKNOWN_SHOP"));
+        verifyNoInteractions(shopeeWebhookDispatcher);
+    }
+
+    @Test
+    @DisplayName("Global Shopee Webhook (/webhook/shopee): returns 400 when shop_id is missing")
+    void receiveGlobalShopeeWebhook_MissingShopId_Returns400() {
+        ResponseEntity<String> response = controller.receiveGlobalShopeeWebhook(
+                "sig",
+                null,
+                request,
+                "{\"code\":3}"
+        );
+
+        assertEquals(HttpStatus.BAD_REQUEST, response.getStatusCode());
+        assertTrue(response.getBody().contains("MISSING_SHOP_ID"));
+        verifyNoInteractions(shopeeWebhookDispatcher);
+    }
 }
