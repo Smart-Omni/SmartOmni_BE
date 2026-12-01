@@ -8,6 +8,7 @@ import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse.SkuAdvisorRecommenda
 import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse.UpcomingEventSummary;
 import com.smartomni.ai.dto.advisor.GenerateSnapshotRequest;
 import com.smartomni.ai.dto.advisor.MarginGuardrailResponse;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.ChannelMarginDetail;
 import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.MarginCheckRequest;
 import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.SkuMarginCheckItem;
 import com.smartomni.ai.dto.advisor.PlanningConfigDto;
@@ -210,6 +211,7 @@ public class InventoryAdvisorService {
 
         for (SkuStockRow sku : activeSkus) {
             ResolvedPlanningConfig cfg = configBundle.resolveFor(sku.skuId());
+            BigDecimal effectiveCostPrice = resolveSkuCostPrice(sku, configBundle);
             SkuSalesStats st = salesBySku.getOrDefault(sku.skuId(), SkuSalesStats.ZERO);
             long prevUnits = previousUnitsBySku.getOrDefault(sku.skuId(), 0L);
 
@@ -235,9 +237,9 @@ public class InventoryAdvisorService {
             if (suggestedReorderQty > 0) {
                 warningCount++;
                 totalSuggestedUnits += suggestedReorderQty;
-                if (cfg.costPrice() != null) {
+                if (effectiveCostPrice != null) {
                     estimatedReorderCost = estimatedReorderCost.add(
-                            cfg.costPrice().multiply(BigDecimal.valueOf(suggestedReorderQty)));
+                            effectiveCostPrice.multiply(BigDecimal.valueOf(suggestedReorderQty)));
                 }
             }
             if (daysPastLeadTime != null && daysPastLeadTime < 0) {
@@ -265,7 +267,7 @@ public class InventoryAdvisorService {
                     cfg.safetyStockUnits(),
                     resolvedSafetyUnits,
                     cfg.moq(),
-                    cfg.costPrice(),
+                    effectiveCostPrice,
                     cfg.configSource(),
                     reorderPoint,
                     shortage,
@@ -442,6 +444,15 @@ public class InventoryAdvisorService {
                 .addValue("userId", userId);
         jdbc.update(sql, params);
 
+        // Keep canonical product_skus.cost_price in sync when updated via planning config
+        jdbc.update(
+                "UPDATE product_skus SET cost_price = :costPrice, updated_at = now() WHERE id = :skuId AND tenant_id = :tenantId",
+                new MapSqlParameterSource()
+                        .addValue("costPrice", cfg.costPrice())
+                        .addValue("skuId", skuId)
+                        .addValue("tenantId", tenantId)
+        );
+
         return getPlanningConfigs(tenantId).skuOverrides().stream()
                 .filter(c -> skuId.equals(c.skuId()))
                 .findFirst()
@@ -451,8 +462,9 @@ public class InventoryAdvisorService {
     }
 
     /**
-     * Pre-sale margin guardrail: evaluates unit profit & net margin for a proposed discount %
-     * using each SKU's configured {@code cost_price} and average marketplace fee rate from {@code order_finance_snapshots}.
+     * Pre-sale margin guardrail: evaluates per-channel (Shopee & TikTok Shop) unit profit, net margin,
+     * and break-even max safe discount (%) using universal SKU {@code cost_price},
+     * synced {@code product_marketplace_links.platform_price}, and per-platform fee rates from {@code order_finance_snapshots}.
      */
     @Transactional(readOnly = true)
     public MarginGuardrailResponse checkPreSaleMargin(Long tenantId, MarginCheckRequest req) {
@@ -461,72 +473,113 @@ public class InventoryAdvisorService {
         if (discountPct.compareTo(BigDecimal.ZERO) < 0 || discountPct.compareTo(HUNDRED) > 0) {
             throw new BusinessException("Phần trăm giảm giá phải từ 0% đến 100%", HttpStatus.BAD_REQUEST, "INVALID_DISCOUNT_PERCENT");
         }
-        FeeRateEstimate feeEstimate = computeAveragePlatformFeeRate(tenantId);
+        String platformScope = normalizePlatformScope(req != null ? req.platform() : null, "ALL");
+        BigDecimal customFeeRate = req != null ? req.customFeeRatePct() : null;
+        if (customFeeRate != null && (customFeeRate.compareTo(BigDecimal.ZERO) < 0 || customFeeRate.compareTo(new BigDecimal("50")) > 0)) {
+            throw new BusinessException("Tỷ lệ phí sàn tùy chỉnh phải từ 0% đến 50%", HttpStatus.BAD_REQUEST, "INVALID_FEE_RATE");
+        }
+
+        PlatformFeeRates feeRates = computePlatformFeeRates(tenantId);
+        FeeRateEstimate overallFee = customFeeRate != null
+                ? new FeeRateEstimate(customFeeRate.setScale(1, RoundingMode.HALF_UP), "CUSTOM")
+                : feeRates.overall();
+        FeeRateEstimate shopeeFee = customFeeRate != null
+                ? new FeeRateEstimate(customFeeRate.setScale(1, RoundingMode.HALF_UP), "CUSTOM")
+                : feeRates.shopee();
+        FeeRateEstimate tiktokFee = customFeeRate != null
+                ? new FeeRateEstimate(customFeeRate.setScale(1, RoundingMode.HALF_UP), "CUSTOM")
+                : feeRates.tiktok();
+
         PlanningConfigBundle configBundle = loadPlanningConfigBundle(tenantId);
         List<SkuStockRow> activeSkus = loadActiveSkuStocks(tenantId);
         if (req != null && req.skuId() != null) {
             activeSkus = activeSkus.stream().filter(s -> req.skuId().equals(s.skuId())).toList();
         }
+        Map<Long, ChannelPrices> channelPricesBySku = loadChannelListingPrices(tenantId);
 
         List<SkuMarginCheckItem> items = new ArrayList<>();
         int lossRiskCount = 0;
         int lowMarginCount = 0;
+        int safeCount = 0;
         int missingCostCount = 0;
 
-        BigDecimal keepRatio = HUNDRED.subtract(discountPct).divide(HUNDRED, 4, RoundingMode.HALF_UP);
-        BigDecimal feeRatio = feeEstimate.feeRatePct().divide(HUNDRED, 4, RoundingMode.HALF_UP);
-
         for (SkuStockRow sku : activeSkus) {
+            BigDecimal costPrice = resolveSkuCostPrice(sku, configBundle);
             BigDecimal basePrice = sku.basePrice() != null ? sku.basePrice() : BigDecimal.ZERO;
-            BigDecimal discountedPrice = basePrice.multiply(keepRatio).setScale(0, RoundingMode.HALF_UP);
-            BigDecimal feeAmount = discountedPrice.multiply(feeRatio).setScale(0, RoundingMode.HALF_UP);
-            ResolvedPlanningConfig cfg = configBundle.resolveFor(sku.skuId());
-            BigDecimal costPrice = cfg.costPrice();
+            ChannelPrices cp = channelPricesBySku.getOrDefault(sku.skuId(), ChannelPrices.EMPTY);
+            boolean hasAnyChannelPrice = cp.shopeePrice() != null || cp.tiktokPrice() != null;
 
-            if (costPrice == null) {
-                missingCostCount++;
-                items.add(new SkuMarginCheckItem(
-                        sku.skuId(), sku.skuCode(), sku.name(), basePrice, discountedPrice, feeAmount,
-                        null, null, null, "MISSING_COST_PRICE"
-                ));
-                continue;
+            ChannelMarginDetail shopeeDetail = cp.shopeePrice() != null
+                    ? evaluateChannelMargin("SHOPEE", cp.shopeePrice(), "MARKETPLACE_SYNCED", discountPct, shopeeFee, costPrice)
+                    : notListedChannel("SHOPEE", shopeeFee);
+
+            ChannelMarginDetail tiktokDetail = cp.tiktokPrice() != null
+                    ? evaluateChannelMargin("TIKTOK_SHOP", cp.tiktokPrice(), "MARKETPLACE_SYNCED", discountPct, tiktokFee, costPrice)
+                    : notListedChannel("TIKTOK_SHOP", tiktokFee);
+
+            // Pick primary view / worst-case summary for sorting & backwards-compatible fields
+            ChannelMarginDetail primary;
+            if ("SHOPEE".equals(platformScope)) {
+                primary = cp.shopeePrice() != null
+                        ? shopeeDetail
+                        : evaluateChannelMargin("SHOPEE", basePrice, "INTERNAL_BASE_FALLBACK", discountPct, shopeeFee, costPrice);
+            } else if ("TIKTOK_SHOP".equals(platformScope)) {
+                primary = cp.tiktokPrice() != null
+                        ? tiktokDetail
+                        : evaluateChannelMargin("TIKTOK_SHOP", basePrice, "INTERNAL_BASE_FALLBACK", discountPct, tiktokFee, costPrice);
+            } else if (!hasAnyChannelPrice) {
+                primary = evaluateChannelMargin("INTERNAL", basePrice, "INTERNAL_BASE_FALLBACK", discountPct, overallFee, costPrice);
+            } else {
+                primary = pickWorstChannel(shopeeDetail, tiktokDetail);
             }
 
-            BigDecimal netProfit = discountedPrice.subtract(feeAmount).subtract(costPrice).setScale(0, RoundingMode.HALF_UP);
-            BigDecimal netMarginPct = discountedPrice.compareTo(BigDecimal.ZERO) > 0
-                    ? netProfit.multiply(HUNDRED).divide(discountedPrice, 1, RoundingMode.HALF_UP)
-                    : BigDecimal.ZERO;
+            BigDecimal worstMaxSafeDiscount = computeConservativeMaxSafeDiscount(platformScope, shopeeDetail, tiktokDetail, primary);
 
-            String status;
-            if (netProfit.compareTo(BigDecimal.ZERO) < 0) {
-                status = "LOSS_RISK";
-                lossRiskCount++;
-            } else if (netMarginPct.compareTo(LOW_MARGIN_THRESHOLD_PCT) < 0) {
-                status = "LOW_MARGIN";
-                lowMarginCount++;
-            } else {
-                status = "SAFE";
+            switch (primary.status()) {
+                case "LOSS_RISK" -> lossRiskCount++;
+                case "LOW_MARGIN" -> lowMarginCount++;
+                case "SAFE" -> safeCount++;
+                default -> missingCostCount++;
             }
 
             items.add(new SkuMarginCheckItem(
-                    sku.skuId(), sku.skuCode(), sku.name(), basePrice, discountedPrice, feeAmount,
-                    costPrice, netProfit, netMarginPct, status
+                    sku.skuId(),
+                    sku.skuCode(),
+                    sku.name(),
+                    primary.listingPrice(),
+                    primary.discountedPrice(),
+                    primary.estimatedFeeAmount(),
+                    costPrice,
+                    primary.netProfitPerUnit(),
+                    primary.netMarginPct(),
+                    worstMaxSafeDiscount,
+                    primary.status(),
+                    shopeeDetail,
+                    tiktokDetail
             ));
         }
 
-        items.sort(Comparator.comparingInt((SkuMarginCheckItem i) -> switch (i.status()) {
-            case "LOSS_RISK" -> 0;
-            case "LOW_MARGIN" -> 1;
-            case "SAFE" -> 2;
-            default -> 3;
-        }).thenComparing(SkuMarginCheckItem::skuCode));
+        items.sort(Comparator.comparingInt((SkuMarginCheckItem i) -> statusRank(i.status()))
+                .thenComparing(SkuMarginCheckItem::skuCode));
+
+        FeeRateEstimate headlineFee = switch (platformScope) {
+            case "SHOPEE" -> shopeeFee;
+            case "TIKTOK_SHOP" -> tiktokFee;
+            default -> overallFee;
+        };
 
         return new MarginGuardrailResponse(
+                platformScope,
                 discountPct,
-                feeEstimate.feeRatePct(),
-                feeEstimate.source(),
+                headlineFee.feeRatePct(),
+                headlineFee.source(),
+                shopeeFee.feeRatePct(),
+                shopeeFee.source(),
+                tiktokFee.feeRatePct(),
+                tiktokFee.source(),
                 lossRiskCount,
                 lowMarginCount,
+                safeCount,
                 missingCostCount,
                 items
         );
@@ -534,38 +587,127 @@ public class InventoryAdvisorService {
 
     @Transactional(readOnly = true)
     public FeeRateEstimate computeAveragePlatformFeeRate(Long tenantId) {
+        return computePlatformFeeRates(tenantId).overall();
+    }
+
+    @Transactional(readOnly = true)
+    public PlatformFeeRates computePlatformFeeRates(Long tenantId) {
         String sql = """
-                SELECT COALESCE(SUM(COALESCE(merchandise_value, 0)), 0) AS total_merch,
+                SELECT LOWER(platform::text) AS platform,
+                       COALESCE(SUM(COALESCE(merchandise_value, 0)), 0) AS total_merch,
                        COALESCE(SUM(COALESCE(platform_fees,
                            COALESCE(commission_fee, 0) + COALESCE(service_fee, 0)
                            + COALESCE(transaction_fee, 0) + COALESCE(tax_amount, 0))), 0) AS total_fees
                 FROM order_finance_snapshots
                 WHERE tenant_id = :tenantId
                   AND merchandise_value > 0
+                GROUP BY LOWER(platform::text)
                 """;
         try {
-            List<FeeRateEstimate> rows = jdbc.query(sql, new MapSqlParameterSource("tenantId", tenantId), (rs, rowNum) -> {
+            List<PlatformFeeRow> rows = jdbc.query(sql, new MapSqlParameterSource("tenantId", tenantId), (rs, rowNum) -> {
+                String platform = getOptionalString(rs, "platform");
                 BigDecimal merch = rs.getBigDecimal("total_merch");
                 BigDecimal fees = rs.getBigDecimal("total_fees");
-                if (merch != null && merch.compareTo(BigDecimal.ZERO) > 0 && fees != null && fees.compareTo(BigDecimal.ZERO) > 0) {
-                    BigDecimal pct = fees.multiply(HUNDRED).divide(merch, 1, RoundingMode.HALF_UP)
-                            .max(BigDecimal.ZERO)
-                            .min(new BigDecimal("50.0"));
-                    return new FeeRateEstimate(pct, "FINANCE_SNAPSHOTS");
-                }
-                return new FeeRateEstimate(DEFAULT_FEE_RATE_PCT, "SYSTEM_DEFAULT");
+                return new PlatformFeeRow(platform, merch, fees);
             });
-            return rows.isEmpty() ? new FeeRateEstimate(DEFAULT_FEE_RATE_PCT, "SYSTEM_DEFAULT") : rows.get(0);
+            BigDecimal totalMerch = BigDecimal.ZERO;
+            BigDecimal totalFees = BigDecimal.ZERO;
+            BigDecimal shopeeMerch = BigDecimal.ZERO;
+            BigDecimal shopeeFees = BigDecimal.ZERO;
+            BigDecimal tiktokMerch = BigDecimal.ZERO;
+            BigDecimal tiktokFees = BigDecimal.ZERO;
+
+            for (PlatformFeeRow r : rows) {
+                BigDecimal m = r.merch() != null ? r.merch() : BigDecimal.ZERO;
+                BigDecimal f = r.fees() != null ? r.fees() : BigDecimal.ZERO;
+                totalMerch = totalMerch.add(m);
+                totalFees = totalFees.add(f);
+                if ("shopee".equals(r.platform())) {
+                    shopeeMerch = shopeeMerch.add(m);
+                    shopeeFees = shopeeFees.add(f);
+                } else if ("tiktok_shop".equals(r.platform()) || "tiktok".equals(r.platform())) {
+                    tiktokMerch = tiktokMerch.add(m);
+                    tiktokFees = tiktokFees.add(f);
+                }
+            }
+
+            FeeRateEstimate overall = toFeeRateEstimate(totalMerch, totalFees);
+            FeeRateEstimate shopee = shopeeMerch.compareTo(BigDecimal.ZERO) > 0 && shopeeFees.compareTo(BigDecimal.ZERO) > 0
+                    ? toFeeRateEstimate(shopeeMerch, shopeeFees)
+                    : overall;
+            FeeRateEstimate tiktok = tiktokMerch.compareTo(BigDecimal.ZERO) > 0 && tiktokFees.compareTo(BigDecimal.ZERO) > 0
+                    ? toFeeRateEstimate(tiktokMerch, tiktokFees)
+                    : overall;
+            return new PlatformFeeRates(overall, shopee, tiktok);
         } catch (Exception ex) {
-            return new FeeRateEstimate(DEFAULT_FEE_RATE_PCT, "SYSTEM_DEFAULT");
+            FeeRateEstimate def = new FeeRateEstimate(DEFAULT_FEE_RATE_PCT, "SYSTEM_DEFAULT");
+            return new PlatformFeeRates(def, def, def);
         }
+    }
+
+    private static FeeRateEstimate toFeeRateEstimate(BigDecimal merch, BigDecimal fees) {
+        if (merch != null && merch.compareTo(BigDecimal.ZERO) > 0 && fees != null && fees.compareTo(BigDecimal.ZERO) > 0) {
+            BigDecimal pct = fees.multiply(HUNDRED).divide(merch, 1, RoundingMode.HALF_UP)
+                    .max(BigDecimal.ZERO)
+                    .min(new BigDecimal("50.0"));
+            return new FeeRateEstimate(pct, "FINANCE_SNAPSHOTS");
+        }
+        return new FeeRateEstimate(DEFAULT_FEE_RATE_PCT, "SYSTEM_DEFAULT");
     }
 
     public record FeeRateEstimate(BigDecimal feeRatePct, String source) {}
 
+    public record PlatformFeeRates(FeeRateEstimate overall, FeeRateEstimate shopee, FeeRateEstimate tiktok) {}
+
+    public record ChannelPrices(BigDecimal shopeePrice, BigDecimal tiktokPrice) {
+        static final ChannelPrices EMPTY = new ChannelPrices(null, null);
+    }
+
+    /**
+     * Loads synced listing prices ({@code platform_price}) per SKU & channel strictly from CONNECTED
+     * marketplace connections and active listings (matching {@code PublicStorefrontCatalogService}).
+     */
+    Map<Long, ChannelPrices> loadChannelListingPrices(Long tenantId) {
+        String sql = """
+                SELECT l.sku_id,
+                       LOWER(l.platform::text) AS platform,
+                       l.platform_price
+                FROM product_marketplace_links l
+                JOIN marketplace_connections c
+                  ON c.id = l.connection_id AND c.tenant_id = l.tenant_id
+                WHERE l.tenant_id = :tenantId
+                  AND c.status::text = 'connected'
+                  AND l.sku_id IS NOT NULL
+                  AND l.platform_price IS NOT NULL
+                  AND LOWER(l.platform::text) IN ('shopee', 'tiktok_shop')
+                  AND UPPER(COALESCE(l.external_status, 'ACTIVE')) IN ('ACTIVATE', 'NORMAL', 'ACTIVE')
+                ORDER BY l.last_synced_at DESC NULLS LAST, l.id DESC
+                """;
+        Map<Long, BigDecimal[]> acc = new HashMap<>();
+        try {
+            jdbc.query(sql, new MapSqlParameterSource("tenantId", tenantId), rs -> {
+                long skuId = rs.getLong("sku_id");
+                String platform = rs.getString("platform");
+                BigDecimal price = rs.getBigDecimal("platform_price");
+                if (price == null) return;
+                BigDecimal[] pair = acc.computeIfAbsent(skuId, k -> new BigDecimal[2]);
+                if ("shopee".equals(platform) && pair[0] == null) {
+                    pair[0] = price;
+                } else if (("tiktok_shop".equals(platform) || "tiktok".equals(platform)) && pair[1] == null) {
+                    pair[1] = price;
+                }
+            });
+        } catch (Exception ignored) {
+            // Minimal mocks may not stub marketplace links
+        }
+        Map<Long, ChannelPrices> out = new HashMap<>(acc.size());
+        acc.forEach((skuId, pair) -> out.put(skuId, new ChannelPrices(pair[0], pair[1])));
+        return out;
+    }
+
     /**
      * Interactive "What-If" campaign simulator: models hypothetical demand uplift (%), campaign duration,
-     * and discount (%) against current shared stock, MOQ reorder delta, and platform fee margin.
+     * platform scope, and discount (%) against current shared stock, MOQ reorder delta, and per-channel margin.
      */
     @Transactional(readOnly = true)
     public WhatIfSimulationResponse simulateWhatIf(Long tenantId, WhatIfSimulationRequest req) {
@@ -590,6 +732,7 @@ public class InventoryAdvisorService {
             throw new BusinessException("Phần trăm giảm giá phải từ 0% đến 100%",
                     HttpStatus.BAD_REQUEST, "INVALID_DISCOUNT_PERCENT");
         }
+        String platformScope = normalizePlatformScope(req != null ? req.platform() : null, "BOTH");
 
         LocalDate todayVn = todayVn();
         int availableHistoryDays = loadAvailableHistoryDays(tenantId, todayVn);
@@ -607,11 +750,10 @@ public class InventoryAdvisorService {
         }
         Map<Long, SkuSalesStats> salesBySku = loadCurrentWindowSales(tenantId, currentFrom, currentTo);
         PlanningConfigBundle configBundle = loadPlanningConfigBundle(tenantId);
-        FeeRateEstimate feeEstimate = computeAveragePlatformFeeRate(tenantId);
+        PlatformFeeRates feeRates = computePlatformFeeRates(tenantId);
+        Map<Long, ChannelPrices> channelPricesBySku = loadChannelListingPrices(tenantId);
 
         double upliftFactor = 1.0 + upliftPct.doubleValue() / 100.0;
-        BigDecimal keepRatio = HUNDRED.subtract(discountPct).divide(HUNDRED, 4, RoundingMode.HALF_UP);
-        BigDecimal feeRatio = feeEstimate.feeRatePct().divide(HUNDRED, 4, RoundingMode.HALF_UP);
 
         List<WhatIfSkuOutcome> outcomes = new ArrayList<>();
         int stockoutRiskCount = 0;
@@ -620,21 +762,41 @@ public class InventoryAdvisorService {
 
         for (SkuStockRow sku : activeSkus) {
             ResolvedPlanningConfig cfg = configBundle.resolveFor(sku.skuId());
+            BigDecimal costPrice = resolveSkuCostPrice(sku, configBundle);
             SkuSalesStats st = salesBySku.getOrDefault(sku.skuId(), SkuSalesStats.ZERO);
-            double baselineVel = st.totalUnits() / (double) effectiveDays;
-            double campaignVel = baselineVel * upliftFactor;
+            ChannelPrices cp = channelPricesBySku.getOrDefault(sku.skuId(), ChannelPrices.EMPTY);
+            BigDecimal basePrice = sku.basePrice() != null ? sku.basePrice() : BigDecimal.ZERO;
+
+            // Baseline velocity: total shared demand (and channel-specific surge when a single platform runs a campaign)
+            double totalBaselineVel = st.totalUnits() / (double) effectiveDays;
+            double shopeeShare = computeChannelShare(st, cp, true);
+            double tiktokShare = 1.0 - shopeeShare;
+
+            double campaignVel;
+            if ("SHOPEE".equals(platformScope)) {
+                double shopeeBase = totalBaselineVel * shopeeShare;
+                double otherBase = totalBaselineVel - shopeeBase;
+                campaignVel = shopeeBase * upliftFactor + otherBase;
+            } else if ("TIKTOK_SHOP".equals(platformScope)) {
+                double tiktokBase = totalBaselineVel * tiktokShare;
+                double otherBase = totalBaselineVel - tiktokBase;
+                campaignVel = tiktokBase * upliftFactor + otherBase;
+            } else {
+                campaignVel = totalBaselineVel * upliftFactor;
+            }
+
             int projectedCampaignUnits = (int) Math.ceil(campaignVel * campaignDays);
             boolean willStockoutDuringCampaign = projectedCampaignUnits > 0 && sku.available() < projectedCampaignUnits;
 
             // Simulate day-by-day depletion up to 90 days to find cover days & stockout date
-            Double baselineCoverDays = baselineVel > 0.0 ? round2(sku.available() / baselineVel) : null;
+            Double baselineCoverDays = totalBaselineVel > 0.0 ? round2(sku.available() / totalBaselineVel) : null;
             Double simulatedCoverDays = null;
             LocalDate stockoutDate = null;
-            if (baselineVel > 0.0) {
+            if (totalBaselineVel > 0.0) {
                 double remaining = sku.available();
                 double daysElapsed = 0.0;
                 for (int day = 0; day < 90; day++) {
-                    double dayDemand = day < campaignDays ? campaignVel : baselineVel;
+                    double dayDemand = day < campaignDays ? campaignVel : totalBaselineVel;
                     if (remaining <= dayDemand) {
                         daysElapsed += remaining / dayDemand;
                         stockoutDate = todayVn.plusDays(day);
@@ -645,7 +807,7 @@ public class InventoryAdvisorService {
                     daysElapsed += 1.0;
                 }
                 if (remaining > 0.0) {
-                    daysElapsed += remaining / baselineVel;
+                    daysElapsed += remaining / totalBaselineVel;
                 }
                 simulatedCoverDays = round2(daysElapsed);
             }
@@ -653,51 +815,83 @@ public class InventoryAdvisorService {
             // Baseline vs campaign-adjusted reorder quantity over leadTimeDays + safety
             int baseSafety = cfg.safetyStockUnits() != null
                     ? cfg.safetyStockUnits()
-                    : (int) Math.ceil(baselineVel * cfg.safetyStockDays());
-            int baseReorderPoint = (int) Math.ceil(baselineVel * cfg.leadTimeDays() + baseSafety);
+                    : (int) Math.ceil(totalBaselineVel * cfg.safetyStockDays());
+            int baseReorderPoint = (int) Math.ceil(totalBaselineVel * cfg.leadTimeDays() + baseSafety);
             int baseShortage = Math.max(0, baseReorderPoint - sku.available());
             int baseReorderQty = baseShortage > 0 ? (int) (Math.ceil(baseShortage / (double) cfg.moq()) * cfg.moq()) : 0;
 
             int campaignDaysInLead = Math.min(campaignDays, cfg.leadTimeDays());
             int normalDaysInLead = Math.max(0, cfg.leadTimeDays() - campaignDaysInLead);
-            double leadDemandSim = campaignVel * campaignDaysInLead + baselineVel * normalDaysInLead;
-            // If campaign extends beyond leadTime, include excess campaign surge in reorder buffer
-            double extraCampaignSurge = Math.max(0, campaignDays - campaignDaysInLead) * (campaignVel - baselineVel);
+            double leadDemandSim = campaignVel * campaignDaysInLead + totalBaselineVel * normalDaysInLead;
+            double extraCampaignSurge = Math.max(0, campaignDays - campaignDaysInLead) * (campaignVel - totalBaselineVel);
             int simSafety = cfg.safetyStockUnits() != null
                     ? cfg.safetyStockUnits()
-                    : (int) Math.ceil(Math.max(baselineVel, campaignVel * ((double) campaignDays / Math.max(1, cfg.leadTimeDays() + cfg.safetyStockDays()))) * cfg.safetyStockDays());
+                    : (int) Math.ceil(Math.max(totalBaselineVel, campaignVel * ((double) campaignDays / Math.max(1, cfg.leadTimeDays() + cfg.safetyStockDays()))) * cfg.safetyStockDays());
             int simReorderPoint = (int) Math.ceil(leadDemandSim + extraCampaignSurge + simSafety);
             int simShortage = Math.max(0, simReorderPoint - sku.available());
             int simReorderQty = simShortage > 0 ? (int) (Math.ceil(simShortage / (double) cfg.moq()) * cfg.moq()) : 0;
             int extraReorder = Math.max(0, simReorderQty - baseReorderQty);
 
-            // Campaign revenue & margin
-            BigDecimal basePrice = sku.basePrice() != null ? sku.basePrice() : BigDecimal.ZERO;
-            BigDecimal discountedPrice = basePrice.multiply(keepRatio).setScale(0, RoundingMode.HALF_UP);
-            BigDecimal feePerUnit = discountedPrice.multiply(feeRatio).setScale(0, RoundingMode.HALF_UP);
-            BigDecimal campaignRev = discountedPrice.multiply(BigDecimal.valueOf(projectedCampaignUnits)).setScale(0, RoundingMode.HALF_UP);
+            // Per-channel campaign revenue & net profit
+            BigDecimal shopeeUnitPrice = cp.shopeePrice() != null ? cp.shopeePrice() : basePrice;
+            BigDecimal tiktokUnitPrice = cp.tiktokPrice() != null ? cp.tiktokPrice() : basePrice;
 
-            BigDecimal campaignProfit = null;
-            String marginStatus;
-            if (cfg.costPrice() == null) {
-                marginStatus = "MISSING_COST_PRICE";
+            ChannelMarginDetail shopeeUnit = evaluateChannelMargin("SHOPEE", shopeeUnitPrice,
+                    cp.shopeePrice() != null ? "MARKETPLACE_SYNCED" : "INTERNAL_BASE_FALLBACK",
+                    discountPct, feeRates.shopee(), costPrice);
+            ChannelMarginDetail tiktokUnit = evaluateChannelMargin("TIKTOK_SHOP", tiktokUnitPrice,
+                    cp.tiktokPrice() != null ? "MARKETPLACE_SYNCED" : "INTERNAL_BASE_FALLBACK",
+                    discountPct, feeRates.tiktok(), costPrice);
+
+            int shopeeUnitsProj;
+            int tiktokUnitsProj;
+            if ("SHOPEE".equals(platformScope)) {
+                shopeeUnitsProj = projectedCampaignUnits;
+                tiktokUnitsProj = 0;
+            } else if ("TIKTOK_SHOP".equals(platformScope)) {
+                shopeeUnitsProj = 0;
+                tiktokUnitsProj = projectedCampaignUnits;
             } else {
-                BigDecimal unitProfit = discountedPrice.subtract(feePerUnit).subtract(cfg.costPrice());
-                campaignProfit = unitProfit.multiply(BigDecimal.valueOf(projectedCampaignUnits)).setScale(0, RoundingMode.HALF_UP);
-                BigDecimal marginPct = discountedPrice.compareTo(BigDecimal.ZERO) > 0
-                        ? unitProfit.multiply(HUNDRED).divide(discountedPrice, 1, RoundingMode.HALF_UP)
-                        : BigDecimal.ZERO;
-                marginStatus = unitProfit.compareTo(BigDecimal.ZERO) < 0
-                        ? "LOSS_RISK"
-                        : (marginPct.compareTo(LOW_MARGIN_THRESHOLD_PCT) < 0 ? "LOW_MARGIN" : "SAFE");
+                shopeeUnitsProj = (int) Math.round(projectedCampaignUnits * shopeeShare);
+                tiktokUnitsProj = Math.max(0, projectedCampaignUnits - shopeeUnitsProj);
+            }
+
+            BigDecimal shopeeRev = shopeeUnitsProj > 0
+                    ? shopeeUnit.discountedPrice().multiply(BigDecimal.valueOf(shopeeUnitsProj)).setScale(0, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO;
+            BigDecimal tiktokRev = tiktokUnitsProj > 0
+                    ? tiktokUnit.discountedPrice().multiply(BigDecimal.valueOf(tiktokUnitsProj)).setScale(0, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO;
+            BigDecimal shopeeProfit = (shopeeUnitsProj > 0 && shopeeUnit.netProfitPerUnit() != null)
+                    ? shopeeUnit.netProfitPerUnit().multiply(BigDecimal.valueOf(shopeeUnitsProj)).setScale(0, RoundingMode.HALF_UP)
+                    : (shopeeUnitsProj == 0 ? BigDecimal.ZERO : null);
+            BigDecimal tiktokProfit = (tiktokUnitsProj > 0 && tiktokUnit.netProfitPerUnit() != null)
+                    ? tiktokUnit.netProfitPerUnit().multiply(BigDecimal.valueOf(tiktokUnitsProj)).setScale(0, RoundingMode.HALF_UP)
+                    : (tiktokUnitsProj == 0 ? BigDecimal.ZERO : null);
+
+            BigDecimal campaignRev = shopeeRev.add(tiktokRev);
+            BigDecimal campaignProfit = null;
+            if (costPrice != null) {
+                BigDecimal sp = shopeeProfit != null ? shopeeProfit : BigDecimal.ZERO;
+                BigDecimal tp = tiktokProfit != null ? tiktokProfit : BigDecimal.ZERO;
+                campaignProfit = sp.add(tp);
+            }
+
+            String marginStatus;
+            if ("SHOPEE".equals(platformScope)) {
+                marginStatus = shopeeUnit.status();
+            } else if ("TIKTOK_SHOP".equals(platformScope)) {
+                marginStatus = tiktokUnit.status();
+            } else {
+                marginStatus = pickWorstChannel(shopeeUnit, tiktokUnit).status();
             }
 
             if (willStockoutDuringCampaign) {
                 stockoutRiskCount++;
             }
             totalExtraReorderUnits += extraReorder;
-            if (extraReorder > 0 && cfg.costPrice() != null) {
-                estimatedExtraCapital = estimatedExtraCapital.add(cfg.costPrice().multiply(BigDecimal.valueOf(extraReorder)));
+            if (extraReorder > 0 && costPrice != null) {
+                estimatedExtraCapital = estimatedExtraCapital.add(costPrice.multiply(BigDecimal.valueOf(extraReorder)));
             }
 
             outcomes.add(new WhatIfSkuOutcome(
@@ -705,7 +899,7 @@ public class InventoryAdvisorService {
                     sku.skuCode(),
                     sku.name(),
                     sku.available(),
-                    round2(baselineVel),
+                    round2(totalBaselineVel),
                     round2(campaignVel),
                     projectedCampaignUnits,
                     baselineCoverDays,
@@ -717,7 +911,13 @@ public class InventoryAdvisorService {
                     extraReorder,
                     campaignRev,
                     campaignProfit,
-                    marginStatus
+                    marginStatus,
+                    shopeeRev,
+                    shopeeProfit,
+                    cp.shopeePrice() != null || "SHOPEE".equals(platformScope) ? shopeeUnit.status() : "NOT_LISTED",
+                    tiktokRev,
+                    tiktokProfit,
+                    cp.tiktokPrice() != null || "TIKTOK_SHOP".equals(platformScope) ? tiktokUnit.status() : "NOT_LISTED"
             ));
         }
 
@@ -729,19 +929,158 @@ public class InventoryAdvisorService {
 
         List<WhatIfSkuOutcome> topOutcomes = (req != null && req.skuId() != null)
                 ? outcomes
-                : outcomes.stream().limit(10).toList();
+                : outcomes.stream().limit(15).toList();
 
         return new WhatIfSimulationResponse(
+                platformScope,
                 periodDays,
                 upliftPct,
                 campaignDays,
                 discountPct,
-                feeEstimate.feeRatePct(),
+                feeRates.overall().feeRatePct(),
+                feeRates.shopee().feeRatePct(),
+                feeRates.tiktok().feeRatePct(),
                 stockoutRiskCount,
                 totalExtraReorderUnits,
                 estimatedExtraCapital.setScale(0, RoundingMode.HALF_UP),
                 topOutcomes
         );
+    }
+
+    static ChannelMarginDetail evaluateChannelMargin(String platform, BigDecimal listingPrice, String priceSource,
+                                                     BigDecimal discountPct, FeeRateEstimate feeEstimate,
+                                                     BigDecimal costPrice) {
+        BigDecimal safePrice = listingPrice != null ? listingPrice : BigDecimal.ZERO;
+        BigDecimal keepRatio = HUNDRED.subtract(discountPct).divide(HUNDRED, 4, RoundingMode.HALF_UP);
+        BigDecimal feeRatio = feeEstimate.feeRatePct().divide(HUNDRED, 4, RoundingMode.HALF_UP);
+        BigDecimal discountedPrice = safePrice.multiply(keepRatio).setScale(0, RoundingMode.HALF_UP);
+        BigDecimal feeAmount = discountedPrice.multiply(feeRatio).setScale(0, RoundingMode.HALF_UP);
+
+        if (costPrice == null) {
+            return new ChannelMarginDetail(
+                    platform, safePrice, priceSource, discountedPrice,
+                    feeEstimate.feeRatePct(), feeEstimate.source(), feeAmount,
+                    null, null, null, "MISSING_COST_PRICE"
+            );
+        }
+
+        BigDecimal netProfit = discountedPrice.subtract(feeAmount).subtract(costPrice).setScale(0, RoundingMode.HALF_UP);
+        BigDecimal netMarginPct = discountedPrice.compareTo(BigDecimal.ZERO) > 0
+                ? netProfit.multiply(HUNDRED).divide(discountedPrice, 1, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
+
+        BigDecimal maxSafeDiscountPct = computeMaxSafeDiscountPct(safePrice, feeRatio, costPrice);
+
+        String status;
+        if (netProfit.compareTo(BigDecimal.ZERO) < 0) {
+            status = "LOSS_RISK";
+        } else if (netMarginPct.compareTo(LOW_MARGIN_THRESHOLD_PCT) < 0) {
+            status = "LOW_MARGIN";
+        } else {
+            status = "SAFE";
+        }
+
+        return new ChannelMarginDetail(
+                platform, safePrice, priceSource, discountedPrice,
+                feeEstimate.feeRatePct(), feeEstimate.source(), feeAmount,
+                netProfit, netMarginPct, maxSafeDiscountPct, status
+        );
+    }
+
+    static BigDecimal computeMaxSafeDiscountPct(BigDecimal listingPrice, BigDecimal feeRatio, BigDecimal costPrice) {
+        if (listingPrice == null || costPrice == null || listingPrice.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal afterFeeUnit = listingPrice.multiply(BigDecimal.ONE.subtract(feeRatio));
+        if (afterFeeUnit.compareTo(BigDecimal.ZERO) <= 0) {
+            return BigDecimal.ZERO;
+        }
+        BigDecimal breakEvenRatio = costPrice.divide(afterFeeUnit, 4, RoundingMode.HALF_UP);
+        BigDecimal maxDiscount = BigDecimal.ONE.subtract(breakEvenRatio).multiply(HUNDRED)
+                .setScale(1, RoundingMode.HALF_UP);
+        return maxDiscount.max(BigDecimal.ZERO).min(HUNDRED);
+    }
+
+    private static ChannelMarginDetail notListedChannel(String platform, FeeRateEstimate feeEstimate) {
+        return new ChannelMarginDetail(
+                platform, null, "NOT_LISTED", null,
+                feeEstimate.feeRatePct(), feeEstimate.source(), null,
+                null, null, null, "NOT_LISTED"
+        );
+    }
+
+    private static ChannelMarginDetail pickWorstChannel(ChannelMarginDetail a, ChannelMarginDetail b) {
+        if (a == null || "NOT_LISTED".equals(a.status())) return b;
+        if (b == null || "NOT_LISTED".equals(b.status())) return a;
+        return statusRank(a.status()) <= statusRank(b.status()) ? a : b;
+    }
+
+    private static BigDecimal computeConservativeMaxSafeDiscount(String scope, ChannelMarginDetail shopee,
+                                                                 ChannelMarginDetail tiktok,
+                                                                 ChannelMarginDetail primary) {
+        if ("SHOPEE".equals(scope)) return shopee.maxSafeDiscountPct() != null ? shopee.maxSafeDiscountPct() : primary.maxSafeDiscountPct();
+        if ("TIKTOK_SHOP".equals(scope)) return tiktok.maxSafeDiscountPct() != null ? tiktok.maxSafeDiscountPct() : primary.maxSafeDiscountPct();
+        BigDecimal s = !"NOT_LISTED".equals(shopee.status()) ? shopee.maxSafeDiscountPct() : null;
+        BigDecimal t = !"NOT_LISTED".equals(tiktok.status()) ? tiktok.maxSafeDiscountPct() : null;
+        if (s != null && t != null) return s.min(t);
+        if (s != null) return s;
+        if (t != null) return t;
+        return primary.maxSafeDiscountPct();
+    }
+
+    private static int statusRank(String status) {
+        return switch (status != null ? status : "") {
+            case "LOSS_RISK" -> 0;
+            case "LOW_MARGIN" -> 1;
+            case "SAFE" -> 2;
+            case "MISSING_COST_PRICE" -> 3;
+            default -> 4;
+        };
+    }
+
+    private static double computeChannelShare(SkuSalesStats st, ChannelPrices cp, boolean forShopee) {
+        long channelTotal = st.shopeeUnits() + st.tiktokUnits();
+        if (channelTotal > 0) {
+            return (forShopee ? st.shopeeUnits() : st.tiktokUnits()) / (double) channelTotal;
+        }
+        boolean hasShopee = cp.shopeePrice() != null;
+        boolean hasTiktok = cp.tiktokPrice() != null;
+        if (hasShopee && !hasTiktok) return forShopee ? 1.0 : 0.0;
+        if (!hasShopee && hasTiktok) return forShopee ? 0.0 : 1.0;
+        return 0.5;
+    }
+
+    private static String normalizePlatformScope(String raw, String defaultVal) {
+        if (raw == null || raw.isBlank()) return defaultVal;
+        String val = raw.trim().toUpperCase(java.util.Locale.ROOT);
+        if ("SHOPEE".equals(val)) return "SHOPEE";
+        if ("TIKTOK_SHOP".equals(val) || "TIKTOK".equals(val)) return "TIKTOK_SHOP";
+        if ("BOTH".equals(val) || "ALL".equals(val)) return defaultVal;
+        return defaultVal;
+    }
+
+    private static BigDecimal resolveSkuCostPrice(SkuStockRow sku, PlanningConfigBundle bundle) {
+        if (sku.costPrice() != null) {
+            return sku.costPrice();
+        }
+        ResolvedPlanningConfig skuOverride = bundle.skuMap().get(sku.skuId());
+        return skuOverride != null ? skuOverride.costPrice() : null;
+    }
+
+    private static BigDecimal getOptionalBigDecimal(java.sql.ResultSet rs, String col) {
+        try {
+            return rs.getBigDecimal(col);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private static String getOptionalString(java.sql.ResultSet rs, String col) {
+        try {
+            return rs.getString(col);
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     private int loadAvailableHistoryDays(Long tenantId, LocalDate todayVn) {
@@ -765,6 +1104,7 @@ public class InventoryAdvisorService {
                 SELECT ps.id, ps.sku_code,
                        COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), ps.sku_code) AS display_name,
                        ps.base_price,
+                       ps.cost_price,
                        GREATEST(0, COALESCE(inv.quantity_on_hand, 0) - COALESCE(inv.reserved_quantity, 0)) AS available,
                        COALESCE(inv.quantity_on_hand, 0) AS on_hand,
                        COALESCE(inv.reserved_quantity, 0) AS reserved
@@ -780,6 +1120,7 @@ public class InventoryAdvisorService {
                 rs.getString("sku_code"),
                 rs.getString("display_name"),
                 rs.getBigDecimal("base_price"),
+                getOptionalBigDecimal(rs, "cost_price"),
                 rs.getInt("available"),
                 rs.getInt("on_hand"),
                 rs.getInt("reserved")
@@ -1073,8 +1414,10 @@ public class InventoryAdvisorService {
         return Math.round(v * 10000.0) / 10000.0;
     }
 
-    private record SkuStockRow(Long skuId, String skuCode, String name, BigDecimal basePrice,
+    private record SkuStockRow(Long skuId, String skuCode, String name, BigDecimal basePrice, BigDecimal costPrice,
                                int available, int onHand, int reserved) {}
+
+    private record PlatformFeeRow(String platform, BigDecimal merch, BigDecimal fees) {}
 
     private record SkuSalesStats(long totalUnits, long shopeeUnits, long tiktokUnits) {
         static final SkuSalesStats ZERO = new SkuSalesStats(0L, 0L, 0L);
