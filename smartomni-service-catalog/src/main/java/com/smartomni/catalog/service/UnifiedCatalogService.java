@@ -321,6 +321,9 @@ public class UnifiedCatalogService {
 
         link = linkRepository.save(link);
 
+        // Attribution-only backfill for past unmapped order_items (never mutates inventory)
+        backfillUnmappedOrderItemsOnLink(tenantId, sku.getId(), platform, link.getExternalSkuId(), link.getSellerSku());
+
         // Immediate inventory sync upon linkage
         syncInventoryOnLink(tenantId, sku.getId(), platform);
 
@@ -391,8 +394,54 @@ public class UnifiedCatalogService {
             hideOrphanedProductIfUnlinked(tenantId, previousSkuId);
         }
 
+        // Attribution-only backfill for past unmapped order_items (never mutates inventory)
+        backfillUnmappedOrderItemsOnLink(tenantId, targetSku.getId(), platform, link.getExternalSkuId(), link.getSellerSku());
+
         syncInventoryOnLink(tenantId, targetSku.getId(), platform);
         return toMappingDto(link);
+    }
+
+    /**
+     * Retroactively links previously unmapped historical {@code order_items} ({@code sku_id IS NULL})
+     * matching this marketplace listing so AI sales velocity & event impact stay accurate.
+     * Strictly attribution-only: never modifies {@code inventory} or dispatches stock webhooks.
+     */
+    void backfillUnmappedOrderItemsOnLink(Long tenantId, Long skuId, ProductMarketplaceLink.Platform platform,
+                                          String externalSkuId, String sellerSku) {
+        if (tenantId == null || skuId == null || platform == null) {
+            return;
+        }
+        String platformDb = platform == ProductMarketplaceLink.Platform.SHOPEE ? "shopee" : "tiktok_shop";
+        int updated = 0;
+        if (externalSkuId != null && !externalSkuId.isBlank()) {
+            updated += jdbcTemplate.update("""
+                    UPDATE order_items oi
+                    SET sku_id = ?, updated_at = now()
+                    FROM orders o
+                    WHERE oi.order_id = o.id
+                      AND oi.tenant_id = o.tenant_id
+                      AND oi.tenant_id = ?
+                      AND oi.sku_id IS NULL
+                      AND LOWER(o.platform::text) = ?
+                      AND oi.external_sku_id = ?
+                    """, skuId, tenantId, platformDb, externalSkuId.trim());
+        }
+        if (sellerSku != null && !sellerSku.isBlank()) {
+            updated += jdbcTemplate.update("""
+                    UPDATE order_items oi
+                    SET sku_id = ?, updated_at = now()
+                    FROM orders o
+                    WHERE oi.order_id = o.id
+                      AND oi.tenant_id = o.tenant_id
+                      AND oi.tenant_id = ?
+                      AND oi.sku_id IS NULL
+                      AND LOWER(o.platform::text) = ?
+                      AND btrim(oi.seller_sku) = ?
+                    """, skuId, tenantId, platformDb, sellerSku.trim());
+        }
+        if (updated > 0) {
+            log.info("[Catalog] Backfilled {} unmapped order_items for skuId={}, platform={}", updated, skuId, platformDb);
+        }
     }
 
     private void hideOrphanedProductIfUnlinked(Long tenantId, Long oldSkuId) {
