@@ -185,7 +185,7 @@ public class InventoryAdvisorService {
         List<CalendarEventItem> rawUpcoming = salesCalendarService.loadActiveEventsInRange(
                 tenantId, todayVn, todayVn.plusDays(calendarHorizonDays));
 
-        boolean needsBenchmarks = rawUpcoming.stream().anyMatch(ev -> ev.expectedUpliftPct() == null);
+        boolean needsBenchmarks = rawUpcoming.stream().anyMatch(ev -> ev.expectedUpliftPct() == null && ev.prediction() == null);
         Map<String, BigDecimal> benchmarks = needsBenchmarks
                 ? salesCalendarService.computeHistoricalUpliftBenchmarks(tenantId)
                 : Map.of();
@@ -936,7 +936,13 @@ public class InventoryAdvisorService {
 
     private ResolvedUplift resolveEventUplift(CalendarEventItem ev, Map<String, BigDecimal> benchmarks) {
         if (ev.expectedUpliftPct() != null) {
-            return new ResolvedUplift(ev.expectedUpliftPct(), "EVENT_EXPECTED");
+            return new ResolvedUplift(ev.expectedUpliftPct(), "MANUAL_OVERRIDE");
+        }
+        if (ev.prediction() != null && ev.prediction().predictedUpliftPct() != null) {
+            BigDecimal clamped = ev.prediction().predictedUpliftPct()
+                    .max(BigDecimal.ZERO)
+                    .min(MAX_BENCHMARK_UPLIFT);
+            return new ResolvedUplift(clamped, ev.prediction().source());
         }
         String bucket = "shop".equals(ev.source())
                 ? "shop:" + (ev.eventType() != null ? ev.eventType() : "other")
