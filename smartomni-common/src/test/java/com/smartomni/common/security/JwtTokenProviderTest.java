@@ -1,6 +1,7 @@
 package com.smartomni.common.security;
 
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.ExpiredJwtException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -62,5 +63,19 @@ class JwtTokenProviderTest {
         assertEquals("SUPER_ADMIN", jwtTokenProvider.getRole(token));
         assertNull(jwtTokenProvider.getTenantId(token));
         assertNull(jwtTokenProvider.getSubdomain(token));
+    }
+
+    @Test
+    void versionedTokenCarriesCurrentVersion() {
+        String token = jwtTokenProvider.generateToken(42L, "MANAGER", 7L, "shop", 3L);
+        assertEquals(3L, jwtTokenProvider.getTokenVersion(token));
+    }
+
+    @Test
+    void recognizesActuallyExpiredToken() {
+        ReflectionTestUtils.setField(jwtTokenProvider, "expirationMs", -1000L);
+        String token = jwtTokenProvider.generateToken(42L, "MANAGER", 7L);
+        assertFalse(jwtTokenProvider.validateToken(token));
+        assertThrows(ExpiredJwtException.class, () -> jwtTokenProvider.parseClaims(token));
     }
 }

@@ -1,5 +1,6 @@
 package com.smartomni.integration.dto.tiktok;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
@@ -22,9 +23,11 @@ import java.util.List;
 public class TiktokOrderDetailResponse {
 
     @JsonProperty("order_id")
+    @JsonAlias("id")
     private String orderId;
 
     @JsonProperty("order_status")
+    @JsonAlias("status")
     private String orderStatus;
 
     @JsonProperty("payment")
@@ -40,9 +43,11 @@ public class TiktokOrderDetailResponse {
     private String packageId;
 
     @JsonProperty("package_list")
+    @JsonAlias("packages")
     private List<OrderPackage> packageList;
 
     @JsonProperty("buyer_user_id")
+    @JsonAlias("user_id")
     private String buyerUserId;
 
     @JsonProperty("buyer_email")
@@ -57,8 +62,33 @@ public class TiktokOrderDetailResponse {
     @JsonProperty("paid_time")
     private Long paidTime;
 
+    /** Latest shipping time set by the platform (Unix seconds); the Order Hub counts its ship SLA from it. */
+    @JsonProperty("rts_sla_time")
+    private Long rtsSlaTime;
+
+    // Delivery milestones of Get Order Detail/List (simulator order.mapper.ts @ a830fce). Each is omitted from the JSON
+    // until it happens. There is no completion time field: completion is the update_time of the change to COMPLETED.
+    /** Set when the order moves to AWAITING_COLLECTION. */
+    @JsonProperty("rts_time")
+    private Long rtsTime;
+
+    /** Set when the order moves to IN_TRANSIT. */
+    @JsonProperty("collection_time")
+    private Long collectionTime;
+
+    /** Set when the order moves to DELIVERED. */
+    @JsonProperty("delivery_time")
+    private Long deliveryTime;
+
+    /** Set when the order moves to CANCELLED. */
+    @JsonProperty("cancel_time")
+    private Long cancelTime;
+
     @JsonProperty("cancel_reason")
     private String cancelReason;
+
+    @JsonProperty("cancellation_initiator")
+    private String cancellationInitiator;
 
     @JsonProperty("cancel_user")
     private String cancelUser;
@@ -101,6 +131,12 @@ public class TiktokOrderDetailResponse {
 
         @JsonProperty("original_total_product_price")
         private BigDecimal originalTotalProductPrice;
+
+        @JsonProperty("original_shipping_fee")
+        private BigDecimal originalShippingFee;
+
+        @JsonProperty("shipping_fee_seller_discount")
+        private BigDecimal shippingFeeSellerDiscount;
 
         @JsonProperty("tax")
         private BigDecimal tax;
@@ -180,11 +216,20 @@ public class TiktokOrderDetailResponse {
         @JsonProperty("original_price")
         private BigDecimal originalPrice;
 
+        @JsonProperty("seller_discount")
+        private BigDecimal sellerDiscount;
+
+        @JsonProperty("platform_discount")
+        private BigDecimal platformDiscount;
+
         @JsonProperty("package_id")
         private String packageId;
 
         @JsonProperty("package_status")
         private String packageStatus;
+
+        @JsonProperty("status")
+        private String status;
     }
 
     @Data
@@ -194,9 +239,13 @@ public class TiktokOrderDetailResponse {
     @JsonIgnoreProperties(ignoreUnknown = true)
     public static class OrderPackage {
         @JsonProperty("package_id")
+        @JsonAlias("id")
         private String packageId;
 
         @JsonProperty("package_status")
         private String packageStatus;
+
+        @JsonProperty("status")
+        private String status;
     }
 }

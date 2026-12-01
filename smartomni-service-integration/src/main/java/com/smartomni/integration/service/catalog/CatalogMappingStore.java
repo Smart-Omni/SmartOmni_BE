@@ -20,6 +20,9 @@ public interface CatalogMappingStore {
     record SkuRef(long id, long productId, String skuCode) {
     }
 
+    record MappedSkuView(long skuId, long productId, String skuCode, String externalSkuId, String sellerSku) {
+    }
+
     record WarehouseRow(String externalId, String name, String type, String subType, String effectStatus,
                         boolean isDefault, String city, String regionCode) {
     }
@@ -46,6 +49,19 @@ public interface CatalogMappingStore {
 
     List<LinkRef> listLinks(long connectionId);
 
+    default List<MappedSkuView> listMappedSkus(long connectionId) {
+        return List.of();
+    }
+
+    default void applyRlsContext(long tenantId, String role) {
+    }
+
+    default void initInventoryIfAbsent(long skuId, int quantity) {
+    }
+
+    default void purgeConnectionCatalog(long connectionId) {
+    }
+
     long countSkus();
 
     /** Plan SKU limit of the current tenant, or null when the tenant has no plan / the plan is unlimited. */
@@ -56,6 +72,10 @@ public interface CatalogMappingStore {
     void updateProduct(long productId, String name, String description, boolean hidden);
 
     void setProductHidden(long productId, boolean hidden);
+
+    void saveProductImage(long productId, String imageUrl);
+
+    Optional<Long> findProductIdByPlatformItemId(long connectionId, String platformItemId);
 
     long createSku(long productId, String skuCode, String variantName, BigDecimal basePrice);
 
@@ -82,6 +102,9 @@ public interface CatalogMappingStore {
     // ---- warehouses
 
     void upsertWarehouse(long connectionId, WarehouseRow row);
+
+    /** Deletes the connection's warehouses whose external id is not in {@code keepExternalIds}; returns the number removed. */
+    int deleteWarehousesNotIn(long connectionId, java.util.Collection<String> keepExternalIds);
 
     // ---- import runs
 

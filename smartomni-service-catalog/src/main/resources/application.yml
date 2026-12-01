@@ -31,8 +31,16 @@ spring:
 smartomni:
   jwt:
     secret: ${JWT_SECRET}
+  tenant:
+    supported-base-domains:
+      - smartomni.vn
+      - lvh.me
+      - smartomni.local
+      - localhost
   services:
     tenant-url: http://localhost:8082
+  tiktok:
+    product-url-template: ${TIKTOK_PRODUCT_URL_TEMPLATE:}  # buyer page with {productId}; empty = no TikTok product link
 
 logging:
   level:

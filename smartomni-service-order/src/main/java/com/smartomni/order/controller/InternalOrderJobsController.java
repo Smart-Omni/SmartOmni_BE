@@ -8,8 +8,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-@RequiredArgsConstructor
 @RequestMapping("/internal/jobs")
+@RequiredArgsConstructor
 public class InternalOrderJobsController {
     private final OrderPollingScheduler scheduler;
 

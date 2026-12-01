@@ -8,8 +8,10 @@ import com.smartomni.tenant.repository.PlanFeatureFlagRepository;
 import com.smartomni.tenant.repository.ResourceUsageRepository;
 import com.smartomni.tenant.repository.TenantRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.cache.annotation.Cacheable;
+import org.springframework.cache.annotation.Caching;
 import org.springframework.stereotype.Service;
 
 /**
@@ -19,8 +21,9 @@ import org.springframework.stereotype.Service;
  * Cac service khac (Catalog, AI...) goi sang service nay (qua REST/Feign) truoc khi
  * thuc hien hanh dong can kiem tra quyen (vd tao SKU moi, bat Demand Forecasting).
  * Ket qua duoc cache (Spring Cache + Redis) va PHAI duoc @CacheEvict ngay khi Tenant
- * doi goi dich vu (UC-21) de tranh chan nham (FR-079).
+ * doi goi dich vu (UC-21) hoac Super Admin cap nhat goi/flag (UC-29) de tranh chan nham (FR-079).
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class FeatureFlagService {
@@ -36,6 +39,12 @@ public class FeatureFlagService {
                 .orElse(null);
         if (planId == null) return false;
 
+        return isPlanFeatureEnabled(planId, featureKey);
+    }
+
+    @Cacheable(value = "planFeatureFlags", key = "#planId + ':' + #featureKey")
+    public boolean isPlanFeatureEnabled(Long planId, String featureKey) {
+        if (planId == null || featureKey == null) return false;
         return featureFlagRepository.findByPlanIdAndFeatureKey(planId, featureKey)
                 .map(PlanFeatureFlag::isEnabled)
                 .orElse(false);
@@ -63,8 +72,24 @@ public class FeatureFlagService {
         // if (projected > maxSkus) throw new FeatureNotAvailableException("Vuot gioi han SKU cua goi dich vu");
     }
 
-    @CacheEvict(value = "featureFlags", allEntries = true)
+    @Caching(evict = {
+            @CacheEvict(value = "featureFlags", allEntries = true),
+            @CacheEvict(value = "planFeatureFlags", allEntries = true)
+    })
     public void evictFeatureFlagCache() {
-        // Goi ham nay ngay sau khi Tenant doi goi dich vu (UC-21) - FR-079
+        log.info("Evicted all featureFlags and planFeatureFlags caches");
+    }
+
+    @Caching(evict = {
+            @CacheEvict(value = "featureFlags", allEntries = true),
+            @CacheEvict(value = "planFeatureFlags", allEntries = true)
+    })
+    public void evictFeatureFlagCacheByPlan(Long planId) {
+        log.info("Evicted feature flag caches for planId={}", planId);
+    }
+
+    @CacheEvict(value = "featureFlags", key = "#tenantId + ':' + #featureKey")
+    public void evictFeatureFlagCacheForTenant(Long tenantId, String featureKey) {
+        log.info("Evicted featureFlags cache for tenantId={}, featureKey={}", tenantId, featureKey);
     }
 }

@@ -138,6 +138,7 @@ class TenantControllerTest {
                 .id(1L)
                 .companyName("Smart Store")
                 .subdomain("smart-store")
+                .tenantUrl("https://smart-store.smartomni.vn")
                 .status("ACTIVE")
                 .planType("FREE")
                 .adminUserId(99L)
@@ -161,6 +162,7 @@ class TenantControllerTest {
                 .andExpect(jsonPath("$.message").value("Khởi tạo Tenant thành công"))
                 .andExpect(jsonPath("$.data.companyName").value("Smart Store"))
                 .andExpect(jsonPath("$.data.subdomain").value("smart-store"))
+                .andExpect(jsonPath("$.data.tenantUrl").value("https://smart-store.smartomni.vn"))
                 .andExpect(jsonPath("$.data.planType").value("FREE"))
                 .andExpect(jsonPath("$.data.adminUserId").value(99))
                 .andExpect(jsonPath("$.data.adminEmail").value("admin@smartstore.vn"))
@@ -171,7 +173,7 @@ class TenantControllerTest {
     }
 
     @Test
-    @DisplayName("POST /api/v1/tenants: Thành công khi gọi trực tiếp endpoint gốc")
+    @DisplayName("POST /api/v1/tenants/onboarding: Thành công khi onboarding tenant mới")
     void testCreateTenantRoot_Success() throws Exception {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .companyName("Direct Store")
@@ -195,7 +197,7 @@ class TenantControllerTest {
 
         when(tenantService.onboardTenant(any(TenantOnboardingRequest.class))).thenReturn(response);
 
-        mockMvc.perform(post("/api/v1/tenants")
+        mockMvc.perform(post("/api/v1/tenants/onboarding")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
@@ -206,7 +208,7 @@ class TenantControllerTest {
     }
 
     @Test
-    @DisplayName("POST /api/v1/tenants: Báo lỗi 409 Conflict khi email admin đã tồn tại")
+    @DisplayName("POST /api/v1/tenants/onboarding: Báo lỗi 409 Conflict khi email admin đã tồn tại")
     void testCreateTenant_DuplicateAdminEmail_ThrowsConflict() throws Exception {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .companyName("Dup Shop")
@@ -218,7 +220,7 @@ class TenantControllerTest {
         when(tenantService.onboardTenant(any(TenantOnboardingRequest.class)))
                 .thenThrow(new BusinessException("Email quản trị viên đã tồn tại trong hệ thống", HttpStatus.CONFLICT, "EMAIL_ALREADY_EXISTS"));
 
-        mockMvc.perform(post("/api/v1/tenants")
+        mockMvc.perform(post("/api/v1/tenants/onboarding")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isConflict())
@@ -227,19 +229,20 @@ class TenantControllerTest {
     }
 
     @Test
-    @DisplayName("POST /api/v1/tenants/onboarding: Thành công cho luồng STAFF tham gia Tenant có sẵn")
+    @DisplayName("POST /api/v1/tenants/onboarding: Thành công cho luồng MANAGER tham gia Tenant có sẵn")
     void testOnboarding_StaffRole_Success() throws Exception {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .subdomain("smart-store")
                 .adminEmail("staff@smartstore.vn")
                 .adminFullName("Staff Nguyen")
-                .roleChoice("STAFF")
+                .roleChoice("MANAGER")
                 .build();
 
         TenantProfileResponse response = TenantProfileResponse.builder()
                 .id(1L)
                 .companyName("Smart Store")
                 .subdomain("smart-store")
+                .tenantUrl("https://smart-store.smartomni.vn")
                 .status("ACTIVE")
                 .adminUserId(105L)
                 .adminEmail("staff@smartstore.vn")
@@ -259,7 +262,7 @@ class TenantControllerTest {
     }
 
     @Test
-    @DisplayName("POST /api/v1/tenants/register/onboarding: Endpoint alias hoạt động thành công")
+    @DisplayName("POST /api/v1/tenants/onboarding: Onboarding với role TENANT_ADMIN thành công")
     void testRegisterOnboardingAlias_Success() throws Exception {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .companyName("Alias Store")
@@ -278,7 +281,7 @@ class TenantControllerTest {
 
         when(tenantService.onboardTenant(any(TenantOnboardingRequest.class))).thenReturn(response);
 
-        mockMvc.perform(post("/api/v1/tenants/register/onboarding")
+        mockMvc.perform(post("/api/v1/tenants/onboarding")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isOk())
@@ -287,7 +290,7 @@ class TenantControllerTest {
     }
 
     @Test
-    @DisplayName("POST /api/v1/tenants: Thất bại khi adminEmail bị để trống (400 Bad Request)")
+    @DisplayName("POST /api/v1/tenants/onboarding: Thất bại khi adminEmail bị để trống (400 Bad Request)")
     void testOnboarding_ValidationFailure_BlankAdminEmail() throws Exception {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .companyName("Store")
@@ -295,14 +298,14 @@ class TenantControllerTest {
                 .adminEmail("") // Blank
                 .build();
 
-        mockMvc.perform(post("/api/v1/tenants")
+        mockMvc.perform(post("/api/v1/tenants/onboarding")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isBadRequest());
     }
 
     @Test
-    @DisplayName("POST /api/v1/tenants: Thất bại khi adminEmail không đúng định dạng (400 Bad Request)")
+    @DisplayName("POST /api/v1/tenants/onboarding: Thất bại khi adminEmail không đúng định dạng (400 Bad Request)")
     void testOnboarding_ValidationFailure_InvalidAdminEmailFormat() throws Exception {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .companyName("Store")
@@ -310,7 +313,7 @@ class TenantControllerTest {
                 .adminEmail("invalid-email-format")
                 .build();
 
-        mockMvc.perform(post("/api/v1/tenants")
+        mockMvc.perform(post("/api/v1/tenants/onboarding")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(request)))
                 .andExpect(status().isBadRequest());
@@ -430,11 +433,11 @@ class TenantControllerTest {
     }
 
     @Test
-    @DisplayName("GET /api/tenants/{tenantId}/status: Tương thích ngược endpoint cũ")
-    void testGetStatus_BackwardCompatibility() throws Exception {
+    @DisplayName("GET /api/v1/tenants/{tenantId}/status: Lấy trạng thái tenant")
+    void testGetStatus_Success() throws Exception {
         when(tenantService.isTenantActive(1L)).thenReturn(true);
 
-        mockMvc.perform(get("/api/tenants/1/status"))
+        mockMvc.perform(get("/api/v1/tenants/1/status"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data").value(true));

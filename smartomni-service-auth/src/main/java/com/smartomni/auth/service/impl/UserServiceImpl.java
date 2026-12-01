@@ -14,6 +14,7 @@ import com.smartomni.auth.service.UserService;
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.common.exception.ResourceNotFoundException;
 import com.smartomni.common.persistence.RlsSession;
+import com.smartomni.common.security.UserAccessState;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -24,7 +25,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 
 @Slf4j
@@ -104,6 +104,18 @@ public class UserServiceImpl implements UserService {
                 .build();
     }
 
+    /** Parses an API role name; unknown values (including the removed MANAGER) are a 400, not a 500. */
+    private User.UserRole parseRole(String rawRole) {
+        if (rawRole == null || rawRole.isBlank()) {
+            throw new BusinessException("Role không hợp lệ", HttpStatus.BAD_REQUEST, "INVALID_ROLE");
+        }
+        try {
+            return User.UserRole.valueOf(rawRole.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new BusinessException("Role không hợp lệ", HttpStatus.BAD_REQUEST, "INVALID_ROLE");
+        }
+    }
+
     private void setRlsContext(String name, String value) {
         if (entityManager != null && TransactionSynchronizationManager.isActualTransactionActive()) {
             RlsSession.set(entityManager, name, value);
@@ -121,12 +133,7 @@ public class UserServiceImpl implements UserService {
         Long tenantId = caller.getTenantId();
 
         // Validate role not SUPER_ADMIN
-        User.UserRole newRole;
-        try {
-            newRole = User.UserRole.valueOf(request.getRole());
-        } catch (Exception e) {
-            throw new BusinessException("Role không hợp lệ", HttpStatus.BAD_REQUEST, "INVALID_ROLE");
-        }
+        User.UserRole newRole = parseRole(request.getRole());
         if (newRole == User.UserRole.SUPER_ADMIN) {
             throw new BusinessException("Không được tạo tài khoản SUPER_ADMIN", HttpStatus.FORBIDDEN, "FORBIDDEN");
         }
@@ -172,13 +179,15 @@ public class UserServiceImpl implements UserService {
             tenantId = caller.getTenantId();
         }
 
+        String roleFilter = role == null || role.isBlank() ? null : parseRole(role).name();
+
         org.springframework.data.domain.Sort sort = org.springframework.data.domain.Sort.by(
                 sortBy != null && !sortBy.isBlank() ? sortBy : "createdAt");
         sort = "desc".equalsIgnoreCase(sortDir) ? sort.descending() : sort.ascending();
         org.springframework.data.domain.Pageable pageable = org.springframework.data.domain.PageRequest.of(page, size, sort);
 
         org.springframework.data.domain.Page<User> userPage = userRepository.searchUsers(
-                tenantId, keyword, status, role, pageable);
+                tenantId, keyword, status, roleFilter, pageable);
 
         java.util.List<UserProfileResponse> content = userPage
                 .map(u -> mapToProfileResponse(u, resolveSubdomain(u.getTenantId())))
@@ -222,7 +231,7 @@ public class UserServiceImpl implements UserService {
             target.setAvatar(request.getAvatar().trim());
         }
         if (request.getRole() != null) {
-            User.UserRole newRole = User.UserRole.valueOf(request.getRole());
+            User.UserRole newRole = parseRole(request.getRole());
             if (newRole == User.UserRole.SUPER_ADMIN) {
                 throw new BusinessException("Không được cấp SUPER_ADMIN", HttpStatus.FORBIDDEN, "FORBIDDEN");
             }
@@ -240,7 +249,7 @@ public class UserServiceImpl implements UserService {
                                                 UpdateUserStatusRequest request) {
         User caller = userRepository.findById(callerUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Caller user not found"));
-        User target = userRepository.findById(targetUserId)
+        User target = userRepository.findByIdForUpdate(targetUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Target user not found"));
 
         if (!"SUPER_ADMIN".equalsIgnoreCase(callerRole) &&
@@ -254,19 +263,19 @@ public class UserServiceImpl implements UserService {
         } catch (Exception e) {
             throw new BusinessException("Trạng thái không hợp lệ", HttpStatus.BAD_REQUEST, "INVALID_STATUS");
         }
+        if (target.getStatus() != newStatus) {
+            long nextVersion = target.getTokenVersion() + 1;
+            stringRedisTemplate.opsForValue().set(UserAccessState.key(targetUserId),
+                    newStatus == User.UserStatus.ACTIVE
+                            ? UserAccessState.active(nextVersion)
+                            : UserAccessState.disabled(nextVersion));
+            target.setTokenVersion(nextVersion);
+        }
         target.setStatus(newStatus);
         User saved = userRepository.save(target);
 
         if (newStatus == User.UserStatus.DISABLED) {
-            // revoke refresh tokens from Redis
-            String pattern = AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + targetUserId + "*";
-            Set<String> keys = stringRedisTemplate.keys(pattern);
-            if (keys != null && !keys.isEmpty()) {
-                stringRedisTemplate.delete(keys);
-                log.info("Revoked {} refresh token(s) for disabled user ID {}", keys.size(), targetUserId);
-            } else {
-                log.info("No refresh tokens found to revoke for disabled user ID {}", targetUserId);
-            }
+            new UserRefreshTokenRevoker(stringRedisTemplate).revoke(targetUserId);
         }
 
         String subdomain = resolveSubdomain(saved.getTenantId());
@@ -278,7 +287,7 @@ public class UserServiceImpl implements UserService {
     public UserProfileResponse assignRoles(Long callerUserId, String callerRole, Long targetUserId, AssignRolesRequest request) {
         User caller = userRepository.findById(callerUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Caller user not found"));
-        User target = userRepository.findById(targetUserId)
+        User target = userRepository.findByIdForUpdate(targetUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Target user not found"));
 
         // Tenant check
@@ -304,27 +313,18 @@ public class UserServiceImpl implements UserService {
             throw new BusinessException("Chỉ hỗ trợ gán một role duy nhất cho người dùng", HttpStatus.BAD_REQUEST, "INVALID_ROLE");
         }
         String roleStr = request.getRoles().get(0);
-        User.UserRole newRole;
-        try {
-            newRole = User.UserRole.valueOf(roleStr);
-        } catch (Exception e) {
-            throw new BusinessException("Role không hợp lệ", HttpStatus.BAD_REQUEST, "INVALID_ROLE");
-        }
+        User.UserRole newRole = parseRole(roleStr);
         if (newRole == User.UserRole.SUPER_ADMIN) {
             throw new BusinessException("Không được gán role SUPER_ADMIN", HttpStatus.FORBIDDEN, "FORBIDDEN");
         }
+        long nextVersion = target.getTokenVersion() + 1;
+        stringRedisTemplate.opsForValue().set(UserAccessState.key(targetUserId),
+                UserAccessState.active(nextVersion));
+        target.setTokenVersion(nextVersion);
         target.setRole(newRole);
         User saved = userRepository.save(target);
 
-        // Revoke refresh tokens from Redis for the user (role change requires new JWT)
-        String pattern = AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + targetUserId + "*";
-        Set<String> keys = stringRedisTemplate.keys(pattern);
-        if (keys != null && !keys.isEmpty()) {
-            stringRedisTemplate.delete(keys);
-            log.info("Revoked {} refresh token(s) for role-changed user ID {}", keys.size(), targetUserId);
-        } else {
-            log.info("No refresh tokens found to revoke for role-changed user ID {}", targetUserId);
-        }
+        new UserRefreshTokenRevoker(stringRedisTemplate).revoke(targetUserId);
 
         String subdomain = resolveSubdomain(saved.getTenantId());
         return mapToProfileResponse(saved, subdomain);

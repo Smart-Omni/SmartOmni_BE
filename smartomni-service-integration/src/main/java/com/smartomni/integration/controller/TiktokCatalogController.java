@@ -1,6 +1,8 @@
 package com.smartomni.integration.controller;
 
 import com.smartomni.common.dto.ApiResponse;
+import com.smartomni.common.exception.BusinessException;
+import com.smartomni.integration.client.tiktok.TiktokCatalogClient;
 import com.smartomni.integration.service.catalog.ImportReport;
 import com.smartomni.integration.service.catalog.TiktokCatalogService;
 import com.smartomni.integration.service.catalog.TiktokPriceSyncService;
@@ -11,6 +13,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -19,12 +22,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Admin/Manager/Staff triggers for TikTok catalog sync, import, and push (stock & price updates).
+ * Admin/Staff triggers for TikTok catalog sync, import, and push (stock
+ * & price updates).
  */
 @Slf4j
 @RestController
-@RequestMapping({"/api/v1/tiktok/products", "/api/tiktok/products", "/api/marketplace-connections/tiktok-shop"})
-@PreAuthorize("hasAnyRole('TENANT_ADMIN', 'MANAGER', 'STAFF')")
+@RequestMapping("/api/v1/tiktok/products")
+@PreAuthorize("hasAnyRole('TENANT_ADMIN', 'MANAGER')")
 public class TiktokCatalogController {
 
     private final TiktokProductImportService importService;
@@ -32,14 +36,14 @@ public class TiktokCatalogController {
     private final TiktokCatalogService catalogService;
 
     public TiktokCatalogController(TiktokProductImportService importService,
-                                   TiktokPriceSyncService priceSyncService) {
+            TiktokPriceSyncService priceSyncService) {
         this(importService, priceSyncService, null);
     }
 
     @Autowired
     public TiktokCatalogController(TiktokProductImportService importService,
-                                   TiktokPriceSyncService priceSyncService,
-                                   TiktokCatalogService catalogService) {
+            TiktokPriceSyncService priceSyncService,
+            TiktokCatalogService catalogService) {
         this.importService = importService;
         this.priceSyncService = priceSyncService;
         this.catalogService = catalogService;
@@ -66,15 +70,20 @@ public class TiktokCatalogController {
     }
 
     /**
-     * Pushes stock update to TikTok Shop for a specific product SKU (PUT /api/v1/tiktok/products/stock).
+     * Pushes stock update to TikTok Shop for a specific product SKU (PUT
+     * /api/v1/tiktok/products/stock).
      */
     @PutMapping("/stock")
     public ApiResponse<Map<String, Object>> updateStock(@RequestBody TiktokStockUpdateRequest request) {
         log.info("Request to update TikTok stock: shopId={}, productId={}, skuId={}, qty={}",
                 request.getShopId(), request.getProductId(), request.getSkuId(), request.getQuantity());
 
+        if (request.getQuantity() == null) {
+            throw new BusinessException("quantity is required", HttpStatus.BAD_REQUEST, "TIKTOK_STOCK_INVALID");
+        }
         if (catalogService != null) {
-            catalogService.updateStock(request.getShopId(), request.getProductId(), request.getSkuId(), request.getQuantity());
+            catalogService.updateStock(request.getShopId(), request.getProductId(), request.getSkuId(),
+                    request.getQuantity());
         }
 
         return ApiResponse.success("Stock updated successfully",
@@ -84,7 +93,8 @@ public class TiktokCatalogController {
     }
 
     /**
-     * Pushes price update to TikTok Shop for a specific product SKU (PUT /api/v1/tiktok/products/price).
+     * Pushes price update to TikTok Shop for a specific product SKU (PUT
+     * /api/v1/tiktok/products/price).
      */
     @PutMapping("/price")
     public ApiResponse<Map<String, Object>> updatePrice(@RequestBody TiktokPriceUpdateRequest request) {
@@ -92,19 +102,19 @@ public class TiktokCatalogController {
                 request.getShopId(), request.getProductId(), request.getSkuId(),
                 request.getOriginalPrice(), request.getSalePrice());
 
+        // Same rule as the body sent to TikTok: sale price first, then original price, as an integer VND amount.
+        // Validated before the push so an invalid price is a 400 TIKTOK_PRICE_INVALID, never a platform call.
+        String finalPrice = TiktokCatalogClient.priceAmount(request.getOriginalPrice(), request.getSalePrice());
+
         if (catalogService != null) {
             catalogService.updatePrice(request.getShopId(), request.getProductId(), request.getSkuId(),
                     request.getOriginalPrice(), request.getSalePrice());
         }
 
-        BigDecimal finalPrice = request.getOriginalPrice() != null
-                ? request.getOriginalPrice()
-                : (request.getSalePrice() != null ? request.getSalePrice() : BigDecimal.ZERO);
-
         return ApiResponse.success("Price updated successfully",
                 Map.of("productId", request.getProductId() != null ? request.getProductId() : "",
                         "skuId", request.getSkuId() != null ? request.getSkuId() : "",
-                        "price", finalPrice));
+                        "price", new BigDecimal(finalPrice)));
     }
 
     /**

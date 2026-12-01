@@ -188,6 +188,27 @@ public class TenantServiceTest {
     }
 
     @Test
+    @DisplayName("onboardTenant: Không tự ý INSERT subscription_plans khi gói chưa được seed")
+    void testOnboardTenant_MissingSeededPlan_ThrowsException() {
+        TenantOnboardingRequest request = TenantOnboardingRequest.builder()
+                .companyName("Missing Plan Store")
+                .subdomain("missing-plan-store")
+                .adminEmail("admin@missingplan.vn")
+                .planType("FREE")
+                .build();
+
+        when(tenantRepository.existsBySubdomain("missing-plan-store")).thenReturn(false);
+        when(userRepository.findByEmail("admin@missingplan.vn")).thenReturn(Optional.empty());
+        when(subscriptionPlanRepository.findByName("FREE")).thenReturn(Optional.empty());
+        when(subscriptionPlanRepository.findByName("Free")).thenReturn(Optional.empty());
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> tenantService.onboardTenant(request));
+        assertEquals(HttpStatus.INTERNAL_SERVER_ERROR, ex.getHttpStatus());
+        assertEquals("SUBSCRIPTION_PLAN_NOT_FOUND", ex.getErrorCode());
+        verify(subscriptionPlanRepository, never()).save(any());
+    }
+
+    @Test
     @DisplayName("onboardTenant: Thành công với gói PRO -> maxShops không giới hạn, maxSkus không giới hạn, AI=true, tạo User Admin")
     void testOnboardTenant_ProPlan() {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
@@ -261,7 +282,7 @@ public class TenantServiceTest {
     }
 
     @Test
-    @DisplayName("onboardTenant: Luồng STAFF thành công gán vào Tenant có sẵn ở trạng thái DISABLED")
+    @DisplayName("onboardTenant: Luồng MANAGER thành công gán vào Tenant có sẵn ở trạng thái DISABLED")
     void testOnboardTenant_StaffRole_Success() {
         Tenant existingTenant = new Tenant();
         existingTenant.setId(10L);
@@ -276,7 +297,7 @@ public class TenantServiceTest {
                 .adminFullName("Staff Member")
                 .adminPassword("StaffPass123@")
                 .contactPhone("0911223344")
-                .roleChoice("STAFF")
+                .roleChoice("MANAGER")
                 .build();
 
         when(tenantRepository.findBySubdomain("existing-store")).thenReturn(Optional.of(existingTenant));
@@ -306,12 +327,12 @@ public class TenantServiceTest {
     }
 
     @Test
-    @DisplayName("onboardTenant: Luồng STAFF thất bại khi không tìm thấy Tenant")
+    @DisplayName("onboardTenant: Luồng MANAGER thất bại khi không tìm thấy Tenant")
     void testOnboardTenant_StaffRole_TenantNotFound() {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .subdomain("nonexistent-store")
                 .adminEmail("staff@notfound.vn")
-                .roleChoice("STAFF")
+                .roleChoice("MANAGER")
                 .build();
 
         when(tenantRepository.findBySubdomain("nonexistent-store")).thenReturn(Optional.empty());
@@ -321,7 +342,7 @@ public class TenantServiceTest {
     }
 
     @Test
-    @DisplayName("onboardTenant: Luồng STAFF thất bại khi Tenant đã bị khóa")
+    @DisplayName("onboardTenant: Luồng MANAGER thất bại khi Tenant đã bị khóa")
     void testOnboardTenant_StaffRole_TenantLocked() {
         Tenant lockedTenant = new Tenant();
         lockedTenant.setId(11L);
@@ -332,7 +353,7 @@ public class TenantServiceTest {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .subdomain("locked-shop")
                 .adminEmail("staff@lockedshop.vn")
-                .roleChoice("STAFF")
+                .roleChoice("MANAGER")
                 .build();
 
         when(tenantRepository.findBySubdomain("locked-shop")).thenReturn(Optional.of(lockedTenant));
@@ -344,7 +365,7 @@ public class TenantServiceTest {
     }
 
     @Test
-    @DisplayName("onboardTenant: Luồng STAFF thất bại khi email đã tồn tại")
+    @DisplayName("onboardTenant: Luồng MANAGER thất bại khi email đã tồn tại")
     void testOnboardTenant_StaffRole_DuplicateEmail() {
         Tenant existingTenant = new Tenant();
         existingTenant.setId(10L);
@@ -355,7 +376,7 @@ public class TenantServiceTest {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .subdomain("existing-store")
                 .adminEmail("staff-dup@store.vn")
-                .roleChoice("STAFF")
+                .roleChoice("MANAGER")
                 .build();
 
         when(tenantRepository.findBySubdomain("existing-store")).thenReturn(Optional.of(existingTenant));
@@ -677,5 +698,48 @@ public class TenantServiceTest {
 
         assertThrows(ResourceNotFoundException.class, () ->
                 tenantService.getPublicStorefrontProfile("unknown-shop"));
+    }
+
+    @Test
+    @DisplayName("onboardTenant: Trả về tenantUrl theo domain pattern mặc định (production) và dynamic dev pattern")
+    void testOnboardTenant_ReturnsDynamicTenantUrl() {
+        TenantOnboardingRequest request = TenantOnboardingRequest.builder()
+                .companyName("ABC Shop")
+                .subdomain("abc")
+                .adminEmail("owner@abc.vn")
+                .planType("PRO")
+                .build();
+
+        SubscriptionPlan proPlan = new SubscriptionPlan();
+        proPlan.setId(2L);
+        proPlan.setName("PRO");
+        proPlan.setMaxMarketplaceConnections(Integer.MAX_VALUE);
+        proPlan.setMaxSkus(Integer.MAX_VALUE);
+
+        when(tenantRepository.existsBySubdomain("abc")).thenReturn(false);
+        when(userRepository.findByEmail("owner@abc.vn")).thenReturn(Optional.empty());
+        when(subscriptionPlanRepository.findByName("PRO")).thenReturn(Optional.of(proPlan));
+        when(subscriptionPlanRepository.findById(2L)).thenReturn(Optional.of(proPlan));
+        when(featureFlagRepository.findByPlanIdAndFeatureKey(2L, "ai_features")).thenReturn(Optional.empty());
+        when(featureFlagRepository.save(any(PlanFeatureFlag.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(passwordEncoder.encode(anyString())).thenReturn("encoded");
+        when(tenantRepository.save(any(Tenant.class))).thenAnswer(inv -> {
+            Tenant t = inv.getArgument(0);
+            t.setId(15L);
+            return t;
+        });
+        when(userRepository.save(any(TenantUser.class))).thenAnswer(inv -> {
+            TenantUser u = inv.getArgument(0);
+            u.setId(99L);
+            return u;
+        });
+
+        TenantProfileResponse prodResp = tenantService.onboardTenant(request);
+        assertEquals("https://abc.smartomni.vn", prodResp.getTenantUrl());
+
+        org.springframework.test.util.ReflectionTestUtils.setField(
+                tenantService, "domainPattern", "http://{slug}.lvh.me:8085");
+        TenantProfileResponse devResp = tenantService.onboardTenant(request);
+        assertEquals("http://abc.lvh.me:8085", devResp.getTenantUrl());
     }
 }

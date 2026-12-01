@@ -1,14 +1,22 @@
 package com.smartomni.order.service;
 
+import com.smartomni.common.dto.CreateManualOrderRequest;
+import com.smartomni.common.dto.OrderDetailDto;
+import com.smartomni.common.dto.OrderItemDto;
 import com.smartomni.common.dto.ProcessReturnRequest;
 import com.smartomni.common.dto.UpdateOrderTrackingRequest;
 import com.smartomni.common.dto.WebhookOrderPayload;
 import com.smartomni.common.exception.ResourceNotFoundException;
+import com.smartomni.common.exception.BusinessException;
+import com.smartomni.common.tenant.TenantContext;
 import com.smartomni.order.client.InventoryServiceClient;
 import com.smartomni.order.entity.Order;
 import com.smartomni.order.entity.OrderItem;
 import com.smartomni.order.entity.OrderStatusHistory;
 import com.smartomni.order.entity.SellerWalletLedger;
+import com.smartomni.order.marketplace.MarketplaceOrderPolicy;
+import com.smartomni.order.marketplace.MarketplaceOrderPolicyRegistry;
+import com.smartomni.order.marketplace.OrderStatusFlow;
 import com.smartomni.order.repository.OrderItemRepository;
 import com.smartomni.order.repository.OrderRepository;
 import com.smartomni.order.repository.OrderStatusHistoryRepository;
@@ -18,6 +26,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
@@ -31,17 +40,27 @@ import java.util.Optional;
  * UC-06: Tra cứu đơn hàng chéo nền tảng (Khách hàng)
  * Giai đoạn 3 (Bước 3.1): Quản lý vòng đời đơn hàng, ghi lịch sử order_status_history,
  * hoàn tồn kho khi CANCELLED và ghi nhận doanh thu vào seller_wallet_ledger khi COMPLETED.
+ * <p>
+ * Mapping, transition table, stock and return rules are per marketplace ({@link MarketplaceOrderPolicy}); this class
+ * keeps only what every marketplace shares: idempotency, staleness by platform update time, the staff rule, history,
+ * wallet ledger and tenant scope.
  */
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class OrderService {
 
+    /** Reconciliation reason for a marketplace status change that the platform's table does not allow. */
+    public static final String RECONCILIATION_STATUS_CONFLICT = "STATUS_CONFLICT";
+    /** Every manual order id starts with this, so it can never equal a marketplace order id. */
+    public static final String MANUAL_ORDER_ID_PREFIX = "MANUAL-";
+
     private final OrderRepository orderRepository;
     private final OrderItemRepository orderItemRepository;
     private final OrderStatusHistoryRepository orderStatusHistoryRepository;
     private final SellerWalletLedgerRepository sellerWalletLedgerRepository;
     private final InventoryServiceClient inventoryServiceClient;
+    private final MarketplaceOrderPolicyRegistry policies;
 
     /**
      * Được gọi bởi RabbitMQ Consumer (OrderMessageConsumer) - nội dung chính của UC-33.
@@ -50,17 +69,38 @@ public class OrderService {
     @Transactional
     public void processIncomingOrder(WebhookOrderPayload payload, Order.OrderSource source) {
         Order.Platform platform = Order.Platform.valueOf(payload.getPlatform());
+        MarketplaceOrderPolicy policy = policies.forPlatform(platform);
 
         Optional<Order> existing = orderRepository.findByTenantIdAndPlatformAndPlatformOrderId(
                 payload.getTenantId(), platform, payload.getPlatformOrderId());
+
+        Instant incomingUpdate = OrderStatusFlow.platformInstant(payload.getPlatformUpdateTime());
 
         if (existing.isPresent()) {
             Order order = existing.get();
             log.info("Đơn hàng {} đã tồn tại (tenant={}, source={})",
                     payload.getPlatformOrderId(), payload.getTenantId(), source);
 
+            // Webhooks can arrive out of order and polling can replay old state: never move an order back.
+            // Without a platform time on either side the comparison is skipped.
+            if (incomingUpdate != null && order.getPlatformUpdatedAt() != null
+                    && incomingUpdate.isBefore(order.getPlatformUpdatedAt())) {
+                log.info("Bỏ qua cập nhật cũ cho đơn {}: platform update {} < {} (source={})",
+                        payload.getPlatformOrderId(), incomingUpdate, order.getPlatformUpdatedAt(), source);
+                return;
+            }
+            if (incomingUpdate != null) {
+                order.setPlatformUpdatedAt(incomingUpdate);
+            }
+            if (payload.getReconciliationReason() != null) {
+                order.setReconciliationReason(payload.getReconciliationReason());
+            }
+            applyOrderMetadata(order, payload);
+            applyMilestones(order, payload);
+            applyTracking(order, payload);
+
             if (payload.getOrderStatus() != null && !payload.getOrderStatus().isBlank()) {
-                Order.OrderStatus incomingStatus = TiktokOrderStatusMapper.map(payload.getOrderStatus());
+                Order.OrderStatus incomingStatus = policy.mapStatus(payload.getOrderStatus());
                 if (incomingStatus != order.getStatus()) {
                     log.info("Cập nhật trạng thái đơn hàng {} từ {} sang {} (source={})",
                             payload.getPlatformOrderId(), order.getStatus(), incomingStatus, source);
@@ -79,15 +119,27 @@ public class OrderService {
         order.setShippingAddress(payload.getShippingAddress());
         order.setTotalAmount(payload.getTotalAmount());
         order.setSource(source);
+        order.setPlatformUpdatedAt(incomingUpdate);
+        order.setReconciliationReason(payload.getReconciliationReason());
+        applyOrderMetadata(order, payload);
+        applyMilestones(order, payload);
+        applyTracking(order, payload);
 
         Order.OrderStatus initialStatus = payload.getOrderStatus() != null && !payload.getOrderStatus().isBlank()
-                ? TiktokOrderStatusMapper.map(payload.getOrderStatus())
+                ? policy.mapStatus(payload.getOrderStatus())
                 : Order.OrderStatus.TO_SHIP;
         order.setStatus(initialStatus);
+        if (initialStatus == Order.OrderStatus.COMPLETED) {
+            markCompletedIfNeeded(order, policy);
+        }
 
         order = orderRepository.save(order);
         recordStatusHistory(order, initialStatus, OrderStatusHistory.OrderChangeSource.MARKETPLACE_WEBHOOK, null);
+        if (initialStatus == Order.OrderStatus.COMPLETED) {
+            recordWalletLedger(order);
+        }
 
+        boolean deductStock = policy.deductStockOnCreate(initialStatus);
         if (payload.getItems() != null) {
             for (var itemPayload : payload.getItems()) {
                 OrderItem item = new OrderItem();
@@ -96,37 +148,49 @@ public class OrderService {
                 item.setSkuId(itemPayload.getSkuId());
                 item.setQuantity(itemPayload.getQuantity());
                 item.setUnitPrice(itemPayload.getUnitPrice());
+                item.setExternalSkuId(itemPayload.getExternalSkuId());
+                item.setSellerSku(itemPayload.getSellerSku());
+                item.setProductName(itemPayload.getProductName());
+                item.setOriginalPrice(itemPayload.getOriginalPrice());
+                item.setSellerDiscount(itemPayload.getSellerDiscount());
+                item.setPlatformDiscount(itemPayload.getPlatformDiscount());
+                item.setMerchandiseValue(itemPayload.getMerchandiseValue());
                 item.setImageUrl(itemPayload.getImageUrl());
                 orderItemRepository.save(item);
 
-                // FR-027, FR-028: gọi Inventory Service trừ kho nếu đã map được internal skuId
-                if (itemPayload.getSkuId() != null && itemPayload.getQuantity() != null && itemPayload.getQuantity() > 0) {
-                    try {
-                        inventoryServiceClient.deductStock(itemPayload.getSkuId(), itemPayload.getQuantity());
-                    } catch (Exception ex) {
-                        log.error("Trừ kho thất bại cho SKU {}: {}", itemPayload.getSkuId(), ex.getMessage());
-                    }
+                // FR-027, FR-028: trừ kho nếu sàn yêu cầu và đã map được internal skuId
+                if (deductStock && itemPayload.getSkuId() != null
+                        && itemPayload.getQuantity() != null && itemPayload.getQuantity() > 0) {
+                    inventoryServiceClient.deductStock(itemPayload.getSkuId(), itemPayload.getQuantity());
                 }
             }
         }
     }
 
     /**
-     * Cập nhật trạng thái đơn hàng (cho Manager hoặc Webhook).
+     * Cập nhật trạng thái đơn hàng (cho Staff hoặc Webhook).
      */
     @Transactional
     public Order updateStatus(Long orderId, Order.OrderStatus newStatus) {
-        Order order = orderRepository.findById(orderId)
+        Long tenantId = TenantContext.getTenantId();
+        if (tenantId == null) {
+            throw new ResourceNotFoundException("Đơn hàng không tồn tại: " + orderId);
+        }
+        Order order = orderRepository.findByIdAndTenantId(orderId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Đơn hàng không tồn tại: " + orderId));
-        return updateOrderStatus(order, newStatus, OrderStatusHistory.OrderChangeSource.MANAGER);
+        return updateOrderStatus(order, newStatus, OrderStatusHistory.OrderChangeSource.STAFF);
     }
 
     /**
      * Xử lý chuyển đổi trạng thái vòng đời đơn hàng:
      * 1. Cập nhật trạng thái trong orders.
      * 2. Ghi lịch sử vào order_status_history.
-     * 3. Hoàn trả tồn kho nếu CANCELLED trước khi giao bưu tá.
+     * 3. Hoàn trả tồn kho nếu CANCELLED và sàn yêu cầu (policy).
      * 4. Ghi nhận doanh thu vào seller_wallet_ledger nếu COMPLETED.
+     * <p>
+     * A staff change that is not allowed throws. A marketplace change that the platform's table does not allow is
+     * logged and skipped (no exception, so the message is not retried into the DLQ) and the order is flagged
+     * {@link #RECONCILIATION_STATUS_CONFLICT}.
      */
     @Transactional
     public Order updateOrderStatus(Order order, Order.OrderStatus newStatus, OrderStatusHistory.OrderChangeSource source) {
@@ -134,19 +198,38 @@ public class OrderService {
         if (previousStatus == newStatus) {
             return order;
         }
+        MarketplaceOrderPolicy policy = policies.forPlatform(order.getPlatform());
 
-        if (!TiktokOrderStatusMapper.isValidTransition(previousStatus, newStatus)) {
-            log.warn("Chuyển trạng thái bất thường từ {} sang {} cho orderId={}", previousStatus, newStatus, order.getId());
+        if (source == OrderStatusHistory.OrderChangeSource.STAFF) {
+            if (previousStatus != Order.OrderStatus.PENDING || newStatus != Order.OrderStatus.TO_SHIP) {
+                throw new BusinessException("Nhân viên chỉ được chuyển PENDING sang TO_SHIP",
+                        HttpStatus.CONFLICT, "INVALID_ORDER_STATUS_TRANSITION");
+            }
+        } else if (!policy.canTransition(previousStatus, newStatus)) {
+            if (previousStatus == Order.OrderStatus.RETURNED && newStatus == Order.OrderStatus.COMPLETED) {
+                // RETURNED is set by WF-05 after COMPLETED; the marketplace keeps reporting the order as completed.
+                log.info("Đơn {} đã RETURNED (WF-05), bỏ qua trạng thái sàn {}", order.getPlatformOrderId(), newStatus);
+                return order;
+            }
+            log.warn("Bỏ qua chuyển trạng thái không hợp lệ của {} cho đơn {}: {} -> {} (source={})",
+                    order.getPlatform(), order.getPlatformOrderId(), previousStatus, newStatus, source);
+            if (order.getReconciliationReason() == null) {
+                order.setReconciliationReason(RECONCILIATION_STATUS_CONFLICT);
+            }
+            return orderRepository.save(order);
         }
 
         order.setStatus(newStatus);
+        if (newStatus == Order.OrderStatus.COMPLETED) {
+            markCompletedIfNeeded(order, policy);
+        }
         order = orderRepository.save(order);
 
         // 1. Ghi nhận dòng lịch sử thay đổi trạng thái
         recordStatusHistory(order, newStatus, source, null);
 
-        // 2. Nếu đơn chuyển sang CANCELLED trước khi giao bưu tá: hoàn trả tồn kho
-        if (newStatus == Order.OrderStatus.CANCELLED && isBeforeCourierHandover(previousStatus, order)) {
+        // 2. Nếu đơn chuyển sang CANCELLED và sàn yêu cầu SmartOmni tự hoàn kho
+        if (newStatus == Order.OrderStatus.CANCELLED && policy.restockOnCancel(previousStatus, order)) {
             restockOrderItems(order);
         }
 
@@ -158,15 +241,86 @@ public class OrderService {
         return order;
     }
 
+    private static void applyOrderMetadata(Order order, WebhookOrderPayload payload) {
+        if (payload.getConnectionId() != null) {
+            order.setConnectionId(payload.getConnectionId());
+        }
+        Instant created = payload.getCreatedAt() != null
+                ? payload.getCreatedAt()
+                : OrderStatusFlow.platformInstant(payload.getCreateTime());
+        if (created != null && order.getMarketplaceCreatedAt() == null) {
+            order.setMarketplaceCreatedAt(created);
+        }
+        if (payload.getOriginalProductPrice() != null) order.setOriginalProductPrice(payload.getOriginalProductPrice());
+        if (payload.getSellerDiscount() != null) order.setSellerDiscount(payload.getSellerDiscount());
+        if (payload.getPlatformDiscount() != null) order.setPlatformDiscount(payload.getPlatformDiscount());
+        if (payload.getMerchandiseValue() != null) order.setMerchandiseValue(payload.getMerchandiseValue());
+        if (payload.getBuyerPaidShippingFee() != null) order.setBuyerPaidShippingFee(payload.getBuyerPaidShippingFee());
+        if (payload.getShippingFeeSellerDiscount() != null) order.setShippingFeeSellerDiscount(payload.getShippingFeeSellerDiscount());
+        if (payload.getTaxAmount() != null) order.setTaxAmount(payload.getTaxAmount());
+        Instant slaDeadline = OrderStatusFlow.platformInstant(payload.getSlaDeadlineEpochSec());
+        if (slaDeadline != null) order.setSlaDeadline(slaDeadline);
+        Instant collectionDue = OrderStatusFlow.platformInstant(payload.getPlatformCollectionDueTime());
+        if (collectionDue != null) order.setPlatformCollectionDueAt(collectionDue);
+        if (payload.getCancelBy() != null && !payload.getCancelBy().isBlank()) order.setCancelBy(payload.getCancelBy());
+        if (payload.getCancelReason() != null && !payload.getCancelReason().isBlank()) order.setCancelReason(payload.getCancelReason());
+    }
+
+    /**
+     * Stores the marketplace milestones of a non-stale message (plan 4.3). A missing field never clears a stored value;
+     * the milestones are display data only and never touch the status, completed_at, the wallet or loyalty.
+     */
+    private static void applyMilestones(Order order, WebhookOrderPayload payload) {
+        Instant rts = OrderStatusFlow.platformInstant(payload.getPlatformRtsTime());
+        Instant collected = OrderStatusFlow.platformInstant(payload.getPlatformCollectionTime());
+        Instant delivered = OrderStatusFlow.platformInstant(payload.getPlatformDeliveryTime());
+        Instant cancelled = OrderStatusFlow.platformInstant(payload.getPlatformCancelTime());
+        if (rts != null) {
+            order.setPlatformRtsAt(rts);
+        }
+        if (collected != null) {
+            order.setPlatformCollectedAt(collected);
+        }
+        if (delivered != null) {
+            order.setPlatformDeliveredAt(delivered);
+        }
+        if (cancelled != null) {
+            order.setPlatformCancelledAt(cancelled);
+            if (order.getMarketplaceCancelledAt() == null) {
+                order.setMarketplaceCancelledAt(cancelled);
+            }
+        }
+    }
+
+    /** Stores the shipment data of a non-stale message; a missing field never clears a stored value. */
+    private static void applyTracking(Order order, WebhookOrderPayload payload) {
+        if (payload.getTrackingNumber() != null && !payload.getTrackingNumber().isBlank()) {
+            order.setTrackingNumber(payload.getTrackingNumber());
+        }
+        if (payload.getShippingProvider() != null && !payload.getShippingProvider().isBlank()) {
+            order.setShippingMethod(payload.getShippingProvider());
+        }
+    }
+
+    private void markCompletedIfNeeded(Order order, MarketplaceOrderPolicy policy) {
+        if (order.getCompletedAt() == null) {
+            Instant completedAt = policy.completedAt(order);
+            order.setCompletedAt(completedAt);
+            order.setEligibleForPointsAt(completedAt.plus(15, java.time.temporal.ChronoUnit.DAYS));
+        } else if (order.getEligibleForPointsAt() == null) {
+            order.setEligibleForPointsAt(order.getCompletedAt().plus(15, java.time.temporal.ChronoUnit.DAYS));
+        }
+    }
+
     /**
      * Xử lý sự kiện ORDER_STATUS_CHANGE từ sàn TMĐT theo platformOrderId.
      */
     @Transactional
     public Order handleOrderStatusChange(Long tenantId, String platform, String platformOrderId, String rawPlatformStatus) {
-        Order.Platform p = Order.Platform.valueOf(platform.toUpperCase());
+        Order.Platform p = requirePlatform(platform);
         Order order = orderRepository.findByTenantIdAndPlatformAndPlatformOrderId(tenantId, p, platformOrderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Đơn hàng không tồn tại: platform=" + platform + ", id=" + platformOrderId));
-        Order.OrderStatus newStatus = TiktokOrderStatusMapper.map(rawPlatformStatus);
+        Order.OrderStatus newStatus = policies.forPlatform(p).mapStatus(rawPlatformStatus);
         return updateOrderStatus(order, newStatus, OrderStatusHistory.OrderChangeSource.MARKETPLACE_WEBHOOK);
     }
 
@@ -179,10 +333,8 @@ public class OrderService {
         if (request == null) {
             throw new IllegalArgumentException("Request must not be null");
         }
-        Long tenantId = request.getTenantId();
-        Order.Platform platform = request.getPlatform() != null && !request.getPlatform().isBlank()
-                ? Order.Platform.valueOf(request.getPlatform().toUpperCase())
-                : Order.Platform.TIKTOK_SHOP;
+        Long tenantId = requireRequestTenant(request.getTenantId());
+        Order.Platform platform = requirePlatform(request.getPlatform());
 
         java.util.List<String> orderIds = new java.util.ArrayList<>();
         if (request.getOrderIdList() != null && !request.getOrderIdList().isEmpty()) {
@@ -199,11 +351,7 @@ public class OrderService {
         Order lastUpdatedOrder = null;
         for (String platformOrderId : orderIds) {
             Optional<Order> orderOpt;
-            if (tenantId != null && tenantId > 0) {
-                orderOpt = orderRepository.findByTenantIdAndPlatformAndPlatformOrderId(tenantId, platform, platformOrderId);
-            } else {
-                orderOpt = orderRepository.findByPlatformAndPlatformOrderId(platform, platformOrderId);
-            }
+            orderOpt = orderRepository.findByTenantIdAndPlatformAndPlatformOrderId(tenantId, platform, platformOrderId);
 
             if (orderOpt.isEmpty()) {
                 log.warn("Không tìm thấy đơn hàng để cập nhật tracking: tenantId={}, platform={}, orderId={}",
@@ -223,28 +371,13 @@ public class OrderService {
                 order.setShippingMethod(request.getShippingProvider());
             }
 
-            // 3. Cập nhật courierScannedAt & trạng thái khi package chuyển sang IN_TRANSIT / PICKED_UP
-            String pkgStatus = request.getPackageStatus();
-            boolean isHandover = pkgStatus != null && (
-                    pkgStatus.equalsIgnoreCase("IN_TRANSIT")
-                            || pkgStatus.equalsIgnoreCase("PICKED_UP")
-                            || pkgStatus.equalsIgnoreCase("SHIPPED"));
-
-            if (isHandover) {
-                if (order.getCourierScannedAt() == null) {
-                    order.setCourierScannedAt(request.getCourierScannedAt() != null
-                            ? request.getCourierScannedAt()
-                            : Instant.now());
-                }
-                // Nếu trạng thái hiện tại là TO_SHIP hoặc PENDING hoặc ON_HOLD -> chuyển sang SHIPPED
-                if (order.getStatus() == Order.OrderStatus.TO_SHIP
-                        || order.getStatus() == Order.OrderStatus.PENDING
-                        || order.getStatus() == Order.OrderStatus.ON_HOLD) {
-                    log.info("Đơn hàng {} đã được bưu tá quét (packageStatus={}) -> Cập nhật trạng thái SHIPPED",
-                            order.getPlatformOrderId(), pkgStatus);
-                    updateOrderStatus(order, Order.OrderStatus.SHIPPED, OrderStatusHistory.OrderChangeSource.MARKETPLACE_WEBHOOK);
-                }
+            // 3. courierScannedAt: the caller decides the carrier handover (package statuses are platform-specific)
+            //    and sends its time; the first one is kept.
+            if (request.getCourierScannedAt() != null && order.getCourierScannedAt() == null) {
+                order.setCourierScannedAt(request.getCourierScannedAt());
             }
+            // Tracking never changes the order status: the marketplace order status event drives it through the
+            // platform's MarketplaceOrderPolicy (mapping and transition table).
 
             lastUpdatedOrder = orderRepository.save(order);
             log.info("Đã cập nhật thông tin vận đơn cho đơn hàng id={}, orderId={}, trackingNumber={}, courierScannedAt={}",
@@ -255,20 +388,16 @@ public class OrderService {
     }
 
     /**
-     * Xử lý yêu cầu Trả hàng / Hoàn tiền (Returns & Refund Management - Bước 4.2).
-     * - Cập nhật trạng thái đơn hàng (nếu trả hàng thành công -> RETURNED, hoặc ON_HOLD nếu đang xử lý).
-     * - Ghi nhận lịch sử vào order_status_history.
-     * - Nếu đơn hàng hoàn trả kho thành công (restockRequired = true): Gọi InventoryServiceClient để nhập lại tồn kho.
+     * Xử lý yêu cầu Trả hàng / Hoàn tiền từ sàn (Returns & Refund Management - Bước 4.2).
+     * The rules belong to the order's marketplace policy; no marketplace return ever sets RETURNED (only WF-05 does).
      */
     @Transactional
     public Order handleOrderReturn(ProcessReturnRequest request) {
         if (request == null) {
             throw new IllegalArgumentException("ProcessReturnRequest must not be null");
         }
-        Long tenantId = request.getTenantId();
-        Order.Platform platform = request.getPlatform() != null && !request.getPlatform().isBlank()
-                ? Order.Platform.valueOf(request.getPlatform().toUpperCase())
-                : Order.Platform.TIKTOK_SHOP;
+        Long tenantId = requireRequestTenant(request.getTenantId());
+        Order.Platform platform = requirePlatform(request.getPlatform());
 
         String platformOrderId = request.getOrderId() != null && !request.getOrderId().isBlank()
                 ? request.getOrderId()
@@ -280,10 +409,13 @@ public class OrderService {
         }
 
         Optional<Order> orderOpt;
-        if (tenantId != null && tenantId > 0) {
-            orderOpt = orderRepository.findByTenantIdAndPlatformAndPlatformOrderId(tenantId, platform, platformOrderId);
+        if (request.getConnectionId() != null) {
+            orderOpt = orderRepository.findByTenantIdAndConnectionIdAndPlatformOrderId(tenantId, request.getConnectionId(), platformOrderId);
         } else {
-            orderOpt = orderRepository.findByPlatformAndPlatformOrderId(platform, platformOrderId);
+            orderOpt = Optional.empty();
+        }
+        if (orderOpt.isEmpty()) {
+            orderOpt = orderRepository.findByTenantIdAndPlatformAndPlatformOrderId(tenantId, platform, platformOrderId);
         }
 
         if (orderOpt.isEmpty()) {
@@ -293,113 +425,52 @@ public class OrderService {
         }
 
         Order order = orderOpt.get();
-        ProcessReturnRequest.ReturnAction returnAction = request.getReturnAction();
-        String returnStatus = request.getReturnStatus();
-        boolean isRestockRequired = Boolean.TRUE.equals(request.getRestockRequired());
-
-        // Cập nhật lý do và bằng chứng nếu có
-        if (request.getReturnReason() != null && !request.getReturnReason().isBlank()) {
-            order.setReturnReason(request.getReturnReason());
-        }
-        if (request.getRejectReason() != null && !request.getRejectReason().isBlank()) {
-            order.setRejectReason(request.getRejectReason());
-        }
-        if (request.getEvidenceUrls() != null && !request.getEvidenceUrls().isEmpty()) {
-            order.setEvidenceUrls(String.join(",", request.getEvidenceUrls()));
-        }
-
-        if (returnAction != null) {
-            switch (returnAction) {
-                case RECEIVE_APPROVE -> {
-                    log.info("Xác nhận trả hàng thành công (RECEIVE_APPROVE) cho orderId={}, returnId={}",
-                            platformOrderId, request.getReturnId());
-                    updateOrderStatus(order, Order.OrderStatus.RETURNED, OrderStatusHistory.OrderChangeSource.MARKETPLACE_WEBHOOK);
-                    if (isRestockRequired) {
-                        log.info("Yêu cầu nhập lại tồn kho cho đơn hàng hoàn trả id={}", order.getId());
-                        restockOrderItems(order);
-                        order.setRestockStatus("RESTOCKED");
-                    } else {
-                        order.setRestockStatus("SKIPPED");
-                    }
-                }
-                case REFUND_ONLY -> {
-                    log.info("Hoàn tiền không hoàn hàng vật lý (REFUND_ONLY) cho orderId={}, returnId={}. Nghiêm cấm hoàn kho.",
-                            platformOrderId, request.getReturnId());
-                    updateOrderStatus(order, Order.OrderStatus.RETURNED, OrderStatusHistory.OrderChangeSource.MARKETPLACE_WEBHOOK);
-                    order.setRestockStatus("NO_RESTOCK_REFUND_ONLY");
-                    // Nghiêm cấm gọi restock
-                }
-                case RECEIVE_REJECT, RECEIVE_REJECTED -> {
-                    log.warn("Từ chối nhận hàng hoàn / trả hàng (RECEIVE_REJECT) cho orderId={}, returnId={}, rejectReason={}. Nghiêm cấm hoàn kho.",
-                            platformOrderId, request.getReturnId(), request.getRejectReason());
-                    updateOrderStatus(order, Order.OrderStatus.ON_HOLD, OrderStatusHistory.OrderChangeSource.MARKETPLACE_WEBHOOK);
-                    order.setRestockStatus("REJECTED");
-                    // Nghiêm cấm gọi restock
-                }
-                case DISPUTE_CLAIM, DISPUTE_APPROVED -> {
-                    log.info("Xử lý khiếu nại sàn ({}) cho orderId={}, returnId={}. Nghiêm cấm hoàn kho.",
-                            returnAction, platformOrderId, request.getReturnId());
-                    Order.OrderStatus targetStatus = (returnAction == ProcessReturnRequest.ReturnAction.DISPUTE_APPROVED)
-                            ? Order.OrderStatus.RETURNED
-                            : Order.OrderStatus.ON_HOLD;
-                    updateOrderStatus(order, targetStatus, OrderStatusHistory.OrderChangeSource.MARKETPLACE_WEBHOOK);
-                    order.setRestockStatus("DISPUTED");
-                    // Nghiêm cấm gọi restock
-                }
-            }
-        } else {
-            boolean isReturnCompleted = returnStatus != null && (
-                    returnStatus.toUpperCase().contains("COMPLETE")
-                            || returnStatus.toUpperCase().contains("SUCCESS")
-                            || returnStatus.toUpperCase().contains("APPROVED")
-                            || returnStatus.equalsIgnoreCase("RETURNED"));
-
-            if (isReturnCompleted) {
-                log.info("Xác nhận trả hàng thành công cho orderId={}, returnId={}. Chuyển trạng thái sang RETURNED",
-                        platformOrderId, request.getReturnId());
-                updateOrderStatus(order, Order.OrderStatus.RETURNED, OrderStatusHistory.OrderChangeSource.MARKETPLACE_WEBHOOK);
-
-                if (isRestockRequired && !"REFUND_ONLY".equalsIgnoreCase(request.getReturnType())) {
-                    log.info("Yêu cầu nhập lại tồn kho cho đơn hàng hoàn trả id={}", order.getId());
-                    restockOrderItems(order);
-                    order.setRestockStatus("RESTOCKED");
-                } else {
-                    order.setRestockStatus("SKIPPED");
-                }
-            } else {
-                log.info("Tiếp nhận yêu cầu trả hàng (đang xử lý): orderId={}, returnStatus={}", platformOrderId, returnStatus);
-                if (order.getStatus() != Order.OrderStatus.RETURNED && order.getStatus() != Order.OrderStatus.CANCELLED) {
-                    updateOrderStatus(order, Order.OrderStatus.ON_HOLD, OrderStatusHistory.OrderChangeSource.MARKETPLACE_WEBHOOK);
-                }
-            }
-        }
-
-        return orderRepository.save(order);
+        return policies.forPlatform(order.getPlatform()).handleReturn(tenantId, order, request);
     }
 
-
-    private boolean isBeforeCourierHandover(Order.OrderStatus previousStatus, Order order) {
-        if (order.getCourierScannedAt() != null) {
-            return false;
-        }
-        return previousStatus == Order.OrderStatus.PENDING
-                || previousStatus == Order.OrderStatus.TO_SHIP
-                || previousStatus == Order.OrderStatus.ON_HOLD;
-    }
-
+    /** Restocks every order item once (cancel before handover, for platforms whose policy asks for it). */
     private void restockOrderItems(Order order) {
         List<OrderItem> items = orderItemRepository.findByOrderId(order.getId());
         log.info("Tự động hoàn trả tồn kho cho đơn hàng CANCELLED id={}, itemsCount={}", order.getId(), items.size());
         for (OrderItem item : items) {
             if (item.getSkuId() != null && item.getQuantity() != null && item.getQuantity() > 0) {
-                try {
-                    inventoryServiceClient.restock(item.getSkuId(), item.getQuantity());
-                    log.info("Hoàn trả tồn kho thành công cho skuId={}, quantity={}", item.getSkuId(), item.getQuantity());
-                } catch (Exception ex) {
-                    log.error("Hoàn trả tồn kho thất bại cho SKU {}: {}", item.getSkuId(), ex.getMessage());
-                }
+                inventoryServiceClient.restock(item.getSkuId(), item.getQuantity());
+                log.info("Hoàn trả tồn kho thành công cho skuId={}, quantity={}", item.getSkuId(), item.getQuantity());
             }
         }
+    }
+
+    /** Marketplace messages must name their platform; a missing one is a 400, never a guess (M10). */
+    /**
+     * Orders are looked up by tenant + platform + platform_order_id, and connection_id is null on manual and webhook
+     * orders alike, so the database does not reject a duplicate. A manual order that reused a marketplace id would be
+     * updated by that marketplace order's webhooks; the prefix keeps the two id spaces apart.
+     */
+    private static String manualPlatformOrderId(String requested) {
+        if (requested == null || requested.isBlank()) {
+            return MANUAL_ORDER_ID_PREFIX + System.currentTimeMillis();
+        }
+        String trimmed = requested.trim();
+        return trimmed.startsWith(MANUAL_ORDER_ID_PREFIX) ? trimmed : MANUAL_ORDER_ID_PREFIX + trimmed;
+    }
+
+    private static Order.Platform requirePlatform(String platform) {
+        if (platform == null || platform.isBlank()) {
+            throw new BusinessException("platform is required", HttpStatus.BAD_REQUEST, "PLATFORM_REQUIRED");
+        }
+        try {
+            return Order.Platform.valueOf(platform.trim().toUpperCase(java.util.Locale.ROOT));
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException("Unknown platform: " + platform, HttpStatus.BAD_REQUEST, "UNKNOWN_PLATFORM");
+        }
+    }
+
+    private Long requireRequestTenant(Long requestedTenantId) {
+        Long tenantId = TenantContext.getTenantId();
+        if (tenantId == null || (requestedTenantId != null && !tenantId.equals(requestedTenantId))) {
+            throw new ResourceNotFoundException("Đơn hàng không tồn tại trong tenant hiện tại");
+        }
+        return tenantId;
     }
 
     private void recordWalletLedger(Order order) {
@@ -440,6 +511,110 @@ public class OrderService {
 
     public Page<Order> getOrdersByTenant(Long tenantId, Pageable pageable) {
         return orderRepository.findByTenantId(tenantId, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public OrderDetailDto getOrderDetail(Long orderId) {
+        Long tenantId = TenantContext.getTenantId();
+        Order order = orderRepository.findByIdAndTenantId(orderId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Đơn hàng không tồn tại: " + orderId));
+        List<OrderItem> items = orderItemRepository.findByOrderIdAndTenantId(orderId, tenantId);
+        List<OrderItemDto> itemDtos = items.stream()
+                .map(item -> OrderItemDto.builder()
+                        .id(item.getId())
+                        .skuId(item.getSkuId())
+                        .quantity(item.getQuantity())
+                        .unitPrice(item.getUnitPrice())
+                        .subtotal(item.getUnitPrice() != null && item.getQuantity() != null
+                                ? item.getUnitPrice().multiply(BigDecimal.valueOf(item.getQuantity()))
+                                : null)
+                        .imageUrl(item.getImageUrl())
+                        .build())
+                .toList();
+
+        return OrderDetailDto.builder()
+                .id(order.getId())
+                .tenantId(order.getTenantId())
+                .platform(order.getPlatform() != null ? order.getPlatform().name() : null)
+                .connectionId(order.getConnectionId())
+                .platformOrderId(order.getPlatformOrderId())
+                .status(order.getStatus() != null ? order.getStatus().name() : null)
+                .slaDeadline(order.getSlaDeadline())
+                .shippingMethod(order.getShippingMethod())
+                .trackingNumber(order.getTrackingNumber())
+                .courierScannedAt(order.getCourierScannedAt())
+                .platformRtsAt(order.getPlatformRtsAt())
+                .platformCollectedAt(order.getPlatformCollectedAt())
+                .platformDeliveredAt(order.getPlatformDeliveredAt())
+                .platformCancelledAt(order.getPlatformCancelledAt())
+                .customerName(order.getCustomerName())
+                .customerPhone(order.getCustomerPhone())
+                .shippingAddress(order.getShippingAddress())
+                .totalAmount(order.getTotalAmount())
+                .source(order.getSource() != null ? order.getSource().name() : null)
+                .returnReason(order.getReturnReason())
+                .rejectReason(order.getRejectReason())
+                .restockStatus(order.getRestockStatus())
+                .createdAt(order.getCreatedAt())
+                .items(itemDtos)
+                .build();
+    }
+
+    @Transactional
+    public OrderDetailDto createManualOrder(CreateManualOrderRequest request) {
+        Long tenantId = TenantContext.getTenantId();
+        if (tenantId == null) {
+            throw new BusinessException("TenantId is required", HttpStatus.BAD_REQUEST, "TENANT_REQUIRED");
+        }
+        if (request.getItems() == null || request.getItems().isEmpty()) {
+            throw new BusinessException("Đơn hàng phải chứa ít nhất 1 sản phẩm", HttpStatus.BAD_REQUEST, "ITEMS_REQUIRED");
+        }
+
+        // D4: no default marketplace; a missing or unknown platform is a 400, like tracking and return requests.
+        Order.Platform platform = requirePlatform(request.getPlatform());
+
+        String platformOrderId = manualPlatformOrderId(request.getPlatformOrderId());
+        if (orderRepository.findByTenantIdAndPlatformAndPlatformOrderId(tenantId, platform, platformOrderId).isPresent()) {
+            throw new BusinessException("Mã đơn đã tồn tại: " + platformOrderId,
+                    HttpStatus.CONFLICT, "DUPLICATE_PLATFORM_ORDER_ID");
+        }
+
+        BigDecimal computedTotal = BigDecimal.ZERO;
+        for (CreateManualOrderRequest.ManualOrderItem item : request.getItems()) {
+            if (item.getUnitPrice() != null && item.getQuantity() != null) {
+                computedTotal = computedTotal.add(item.getUnitPrice().multiply(BigDecimal.valueOf(item.getQuantity())));
+            }
+        }
+        BigDecimal effectiveTotal = request.getTotalAmount() != null ? request.getTotalAmount() : computedTotal;
+
+        Order order = new Order();
+        order.setTenantId(tenantId);
+        order.setPlatform(platform);
+        order.setPlatformOrderId(platformOrderId);
+        order.setCustomerName(request.getCustomerName() != null ? request.getCustomerName() : "Khách test");
+        order.setCustomerPhone(request.getCustomerPhone());
+        order.setShippingAddress(request.getShippingAddress());
+        order.setShippingMethod(request.getShippingMethod() != null ? request.getShippingMethod() : "Giao hàng tiêu chuẩn");
+        order.setTotalAmount(effectiveTotal);
+        order.setStatus(Order.OrderStatus.PENDING);
+        order.setSource(Order.OrderSource.MANUAL);
+
+        order = orderRepository.save(order);
+
+        for (CreateManualOrderRequest.ManualOrderItem reqItem : request.getItems()) {
+            OrderItem orderItem = new OrderItem();
+            orderItem.setTenantId(tenantId);
+            orderItem.setOrderId(order.getId());
+            orderItem.setSkuId(reqItem.getSkuId() != null ? reqItem.getSkuId() : 0L);
+            orderItem.setQuantity(reqItem.getQuantity() != null ? reqItem.getQuantity() : 1);
+            orderItem.setUnitPrice(reqItem.getUnitPrice() != null ? reqItem.getUnitPrice() : BigDecimal.ZERO);
+            orderItem.setImageUrl(reqItem.getImageUrl());
+            orderItemRepository.save(orderItem);
+        }
+
+        recordStatusHistory(order, Order.OrderStatus.PENDING, OrderStatusHistory.OrderChangeSource.STAFF, TenantContext.getCurrentUserId());
+
+        return getOrderDetail(order.getId());
     }
 
     /** UC-06: Khách hàng tra cứu đơn hàng bằng Order ID, không cần đăng nhập. */

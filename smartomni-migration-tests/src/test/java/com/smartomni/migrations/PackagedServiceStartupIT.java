@@ -66,7 +66,7 @@ class PackagedServiceStartupIT {
         builder.environment().put("DB_URL", url);
         builder.environment().put("DB_APP_PASSWORD", "test");
         builder.environment().put("DB_MIGRATION_PASSWORD", "test");
-        builder.environment().put("JWT_SECRET", "temporary_test_signing_key_at_least_32_bytes");
+        builder.environment().put("JWT_SECRET", "temporary_test_signing_key_at_least_33_bytes");
         builder.environment().put("SMARTOMNI_ENCRYPTION_AES_KEY", "QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE=");
         Process process = builder.start();
         try {
@@ -92,7 +92,7 @@ class PackagedServiceStartupIT {
                 var statement = connection.createStatement();
                 var result = statement.executeQuery("SELECT count(*) FROM flyway_schema_history WHERE success")) {
             assertTrue(result.next());
-            assertEquals(16, result.getInt(1));
+            assertEquals(35, result.getInt(1));
         }
     }
 }

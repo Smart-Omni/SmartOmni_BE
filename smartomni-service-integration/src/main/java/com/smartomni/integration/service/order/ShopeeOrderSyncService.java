@@ -6,7 +6,7 @@ import com.smartomni.integration.client.shopee.ShopeeOrderClient.OrderListResult
 import com.smartomni.integration.client.shopee.ShopeeOrderClient.OrderSummary;
 import com.smartomni.integration.client.shopee.ShopeeOrderClient.ShopeeOrderDetail;
 import com.smartomni.integration.config.RabbitMQConfig;
-import com.smartomni.integration.dto.order.ShopeeOrderPayload;
+import com.smartomni.common.dto.WebhookOrderPayload;
 import com.smartomni.integration.entity.MarketplaceConnection;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -23,17 +23,38 @@ import java.util.List;
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class ShopeeOrderSyncService {
 
     private final ShopeeOrderClient orderClient;
     private final ShopeeOrderMapper orderMapper;
     private final RabbitTemplate rabbitTemplate;
+    private final com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService;
+    private final ShopeeReturnSyncService returnSyncService;
+
+    public ShopeeOrderSyncService(ShopeeOrderClient orderClient, ShopeeOrderMapper orderMapper, RabbitTemplate rabbitTemplate) {
+        this(orderClient, orderMapper, rabbitTemplate, null, null);
+    }
+
+    public ShopeeOrderSyncService(ShopeeOrderClient orderClient, ShopeeOrderMapper orderMapper, RabbitTemplate rabbitTemplate,
+                                  com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService) {
+        this(orderClient, orderMapper, rabbitTemplate, financeSyncService, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ShopeeOrderSyncService(ShopeeOrderClient orderClient, ShopeeOrderMapper orderMapper, RabbitTemplate rabbitTemplate,
+                                  com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService,
+                                  ShopeeReturnSyncService returnSyncService) {
+        this.orderClient = orderClient;
+        this.orderMapper = orderMapper;
+        this.rabbitTemplate = rabbitTemplate;
+        this.financeSyncService = financeSyncService;
+        this.returnSyncService = returnSyncService;
+    }
 
     /**
      * Ingests and synchronizes a single order by order SN, then publishes to RabbitMQ.
      */
-    public ShopeeOrderPayload syncOrder(MarketplaceConnection connection, String orderSn) {
+    public WebhookOrderPayload syncOrder(MarketplaceConnection connection, String orderSn) {
         log.info("Syncing Shopee order {} for tenant {}", orderSn, connection.getTenantId());
 
         List<ShopeeOrderDetail> details = orderClient.getOrderDetail(connection.getId(), List.of(orderSn));
@@ -42,42 +63,67 @@ public class ShopeeOrderSyncService {
         }
 
         ShopeeOrderDetail detail = details.get(0);
-        ShopeeOrderPayload payload = orderMapper.toPayload(connection.getTenantId(), connection.getId(), detail);
+        WebhookOrderPayload payload = orderMapper.toPayload(connection.getTenantId(), connection.getId(), detail);
 
         publishOrderToQueue(payload);
+        if (financeSyncService != null) {
+            financeSyncService.syncShopeeOrderFinance(connection, detail.orderSn(), detail.orderStatus());
+        }
         return payload;
     }
 
     /**
-     * Ingests a batch of orders by time range / status, useful for initial sync or fallback polling.
+     * Ingests all pages of orders by time range / status, useful for initial sync or fallback polling.
      */
-    public List<ShopeeOrderPayload> syncOrdersBatch(MarketplaceConnection connection, Long timeFrom, Long timeTo,
+    public List<WebhookOrderPayload> syncOrdersBatch(MarketplaceConnection connection, Long timeFrom, Long timeTo,
                                                     String orderStatus, int pageSize) {
         log.info("Batch syncing Shopee orders for tenant {}, status={}, from={}, to={}",
                 connection.getTenantId(), orderStatus, timeFrom, timeTo);
 
-        OrderListResult listResult = orderClient.getOrderList(
-                connection.getId(), timeFrom, timeTo, pageSize, null, orderStatus
-        );
+        List<WebhookOrderPayload> synced = new ArrayList<>();
+        java.util.Set<String> seenCursors = new java.util.HashSet<>();
+        String cursor = null;
+        final int maxPages = 20;
 
-        if (listResult.orders().isEmpty()) {
-            return Collections.emptyList();
+        for (int page = 0; page < maxPages; page++) {
+            OrderListResult listResult = orderClient.getOrderList(
+                    connection.getId(), timeFrom, timeTo, pageSize, cursor, orderStatus
+            );
+
+            if (listResult == null || listResult.orders() == null || listResult.orders().isEmpty()) {
+                break;
+            }
+
+            List<String> orderSnList = listResult.orders().stream()
+                    .map(OrderSummary::orderSn)
+                    .toList();
+
+            List<ShopeeOrderDetail> details = orderClient.getOrderDetail(connection.getId(), orderSnList);
+            for (ShopeeOrderDetail detail : details) {
+                try {
+                    WebhookOrderPayload payload = orderMapper.toPayload(connection.getTenantId(), connection.getId(), detail);
+                    publishOrderToQueue(payload);
+                    if (financeSyncService != null) {
+                        financeSyncService.syncShopeeOrderFinance(connection, detail.orderSn(), detail.orderStatus());
+                    }
+                    synced.add(payload);
+                } catch (Exception ex) {
+                    log.error("Failed to process Shopee order {}: {}", detail.orderSn(), ex.getMessage());
+                }
+            }
+
+            String next = listResult.nextCursor();
+            if (!listResult.more() || next == null || next.isBlank() || !seenCursors.add(next)) {
+                break;
+            }
+            cursor = next;
         }
 
-        List<String> orderSnList = listResult.orders().stream()
-                .map(OrderSummary::orderSn)
-                .toList();
-
-        List<ShopeeOrderDetail> details = orderClient.getOrderDetail(connection.getId(), orderSnList);
-        List<ShopeeOrderPayload> synced = new ArrayList<>();
-
-        for (ShopeeOrderDetail detail : details) {
+        if (returnSyncService != null) {
             try {
-                ShopeeOrderPayload payload = orderMapper.toPayload(connection.getTenantId(), connection.getId(), detail);
-                publishOrderToQueue(payload);
-                synced.add(payload);
+                returnSyncService.syncReturnsBatch(connection);
             } catch (Exception ex) {
-                log.error("Failed to process Shopee order {}: {}", detail.orderSn(), ex.getMessage());
+                log.warn("Shopee return batch backfill failed for connection {}: {}", connection.getId(), ex.getMessage());
             }
         }
 
@@ -100,9 +146,9 @@ public class ShopeeOrderSyncService {
         return orderClient.handleBuyerCancellation(connection.getId(), orderSn, operation);
     }
 
-    private void publishOrderToQueue(ShopeeOrderPayload payload) {
+    private void publishOrderToQueue(WebhookOrderPayload payload) {
         rabbitTemplate.convertAndSend(RabbitMQConfig.ORDER_EXCHANGE, "order.incoming", payload);
         log.info("Published order {} (status={}) to RabbitMQ exchange {}",
-                payload.getPlatformOrderId(), payload.getStatus(), RabbitMQConfig.ORDER_EXCHANGE);
+                payload.getPlatformOrderId(), payload.getOrderStatus(), RabbitMQConfig.ORDER_EXCHANGE);
     }
 }

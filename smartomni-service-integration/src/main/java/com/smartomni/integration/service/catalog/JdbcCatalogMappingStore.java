@@ -76,6 +76,37 @@ public class JdbcCatalogMappingStore implements CatalogMappingStore {
     }
 
     @Override
+    public List<MappedSkuView> listMappedSkus(long connectionId) {
+        return jdbc.query(
+                "SELECT l.sku_id, s.product_id, s.sku_code, l.external_sku_id, l.seller_sku "
+                        + "FROM product_marketplace_links l "
+                        + "JOIN product_skus s ON s.id = l.sku_id AND s.tenant_id = l.tenant_id "
+                        + "WHERE l.tenant_id = ? AND l.connection_id = ? AND l.sku_id IS NOT NULL "
+                        + "ORDER BY l.id DESC",
+                (rs, i) -> new MappedSkuView(
+                        rs.getLong("sku_id"),
+                        rs.getLong("product_id"),
+                        rs.getString("sku_code"),
+                        rs.getString("external_sku_id"),
+                        rs.getString("seller_sku")),
+                tenant(), connectionId);
+    }
+
+    @Override
+    public void initInventoryIfAbsent(long skuId, int quantity) {
+        jdbc.update("INSERT INTO inventory (tenant_id, sku_id, quantity_on_hand, reserved_quantity, version, created_at, updated_at) "
+                        + "VALUES (?, ?, ?, 0, 0, now(), now()) ON CONFLICT (sku_id) DO NOTHING",
+                tenant(), skuId, Math.max(0, quantity));
+    }
+
+    @Override
+    public void applyRlsContext(long tenantId, String role) {
+        String normalizedRole = role == null || role.isBlank() ? "tenant_admin" : role.toLowerCase(java.util.Locale.ROOT);
+        jdbc.queryForObject("SELECT set_config('app.tenant_id', ?, true)", String.class, Long.toString(tenantId));
+        jdbc.queryForObject("SELECT set_config('app.user_role', ?, true)", String.class, normalizedRole);
+    }
+
+    @Override
     public long countSkus() {
         Long count = jdbc.queryForObject("SELECT count(*) FROM product_skus WHERE tenant_id = ?", Long.class, tenant());
         return count == null ? 0 : count;
@@ -124,6 +155,27 @@ public class JdbcCatalogMappingStore implements CatalogMappingStore {
     }
 
     @Override
+    public void saveProductImage(long productId, String imageUrl) {
+        if (imageUrl == null || imageUrl.isBlank()) return;
+        String normalizedUrl = (imageUrl.contains("googleusercontent.com/d/") && !imageUrl.contains("="))
+                ? imageUrl + "=s200"
+                : imageUrl;
+        jdbc.update("INSERT INTO product_images (tenant_id, product_id, url, sort_order, created_at) "
+                        + "SELECT ?, ?, ?, 0, now() "
+                        + "WHERE NOT EXISTS (SELECT 1 FROM product_images WHERE tenant_id = ? AND product_id = ? AND url = ?)",
+                tenant(), productId, normalizedUrl, tenant(), productId, normalizedUrl);
+    }
+
+    @Override
+    public Optional<Long> findProductIdByPlatformItemId(long connectionId, String platformItemId) {
+        List<Long> rows = jdbc.query(
+                "SELECT s.product_id FROM product_marketplace_links l JOIN product_skus s ON s.id = l.sku_id "
+                        + "WHERE l.tenant_id = ? AND l.connection_id = ? AND l.platform_item_id = ? LIMIT 1",
+                (rs, i) -> rs.getLong(1), tenant(), connectionId, platformItemId);
+        return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+    }
+
+    @Override
     public long createSku(long productId, String skuCode, String variantName, BigDecimal basePrice) {
         return insertReturningId("INSERT INTO product_skus (tenant_id, product_id, sku_code, variant_name, base_price, created_at) "
                 + "VALUES (?, ?, ?, ?, ?, now())", tenant(), productId, skuCode, variantName, basePrice);
@@ -134,8 +186,8 @@ public class JdbcCatalogMappingStore implements CatalogMappingStore {
                            String currency, String externalStatus, String productUrl, BigDecimal price) {
         return insertReturningId("INSERT INTO product_marketplace_links (tenant_id, sku_id, connection_id, platform, platform_item_id, "
                         + "platform_product_url, platform_price, last_synced_at, external_product_id, external_sku_id, seller_sku, currency, "
-                        + "external_status, created_at) VALUES (?, ?, ?, 'tiktok_shop'::platform_type, ?, ?, ?, now(), ?, ?, ?, ?, ?, now())",
-                tenant(), skuId, connectionId, externalProductId, productUrl, price, externalProductId, externalSkuId, sellerSku, currency, externalStatus);
+                        + "external_status, created_at) VALUES (?, ?, ?, (SELECT platform FROM marketplace_connections WHERE id = ?), ?, ?, ?, now(), ?, ?, ?, ?, ?, now())",
+                tenant(), skuId, connectionId, connectionId, externalProductId, productUrl, price, externalProductId, externalSkuId, sellerSku, currency, externalStatus);
     }
 
     @Override
@@ -191,6 +243,19 @@ public class JdbcCatalogMappingStore implements CatalogMappingStore {
     }
 
     @Override
+    public int deleteWarehousesNotIn(long connectionId, java.util.Collection<String> keepExternalIds) {
+        String[] keep = keepExternalIds.toArray(String[]::new);
+        return jdbc.update(con -> {
+            var ps = con.prepareStatement("DELETE FROM marketplace_warehouses WHERE tenant_id = ? AND connection_id = ? "
+                    + "AND NOT (external_warehouse_id = ANY (?))");
+            ps.setLong(1, tenant());
+            ps.setLong(2, connectionId);
+            ps.setArray(3, con.createArrayOf("varchar", keep));
+            return ps;
+        });
+    }
+
+    @Override
     public Optional<Long> openRun(long connectionId, int staleAfterMinutes) {
         long tenantId = tenant();
         jdbc.update("UPDATE marketplace_import_runs SET status = 'failed', finished_at = now(), updated_at = now(), "
@@ -222,5 +287,42 @@ public class JdbcCatalogMappingStore implements CatalogMappingStore {
                                 rs.getInt("skus_conflicted"), rs.getInt("skus_unmatched")),
                         (Integer) rs.getObject("sku_limit"), rs.getBoolean("sku_limit_reached"), rs.getString("error_message"), rs.getString("items")),
                 tenant(), connectionId, limit);
+    }
+
+    @Override
+    @org.springframework.transaction.annotation.Transactional
+    public void purgeConnectionCatalog(long connectionId) {
+        long t = tenant();
+        // 1. Remove marketplace links belonging to this shop connection
+        jdbc.update("DELETE FROM product_marketplace_links WHERE tenant_id = ? AND connection_id = ?", t, connectionId);
+
+        // 2. Delete inventory for SKUs that have no remaining marketplace links and no order history
+        jdbc.update("DELETE FROM inventory i WHERE i.tenant_id = ? AND NOT EXISTS ("
+                        + "SELECT 1 FROM product_marketplace_links l WHERE l.tenant_id = i.tenant_id AND l.sku_id = i.sku_id"
+                        + ") AND NOT EXISTS ("
+                        + "SELECT 1 FROM order_items oi WHERE oi.sku_id = i.sku_id"
+                        + ")", t);
+
+        // 3. Delete orphaned SKUs (no remaining marketplace links and no order history)
+        jdbc.update("DELETE FROM product_skus s WHERE s.tenant_id = ? AND NOT EXISTS ("
+                        + "SELECT 1 FROM product_marketplace_links l WHERE l.tenant_id = s.tenant_id AND l.sku_id = s.id"
+                        + ") AND NOT EXISTS ("
+                        + "SELECT 1 FROM order_items oi WHERE oi.sku_id = s.id"
+                        + ")", t);
+
+        // 4. Delete images and products that have no remaining SKUs
+        jdbc.update("DELETE FROM product_images pi WHERE pi.tenant_id = ? AND NOT EXISTS ("
+                        + "SELECT 1 FROM product_skus s WHERE s.tenant_id = pi.tenant_id AND s.product_id = pi.product_id"
+                        + ")", t);
+        jdbc.update("DELETE FROM products p WHERE p.tenant_id = ? AND NOT EXISTS ("
+                        + "SELECT 1 FROM product_skus s WHERE s.tenant_id = p.tenant_id AND s.product_id = p.id"
+                        + ")", t);
+
+        // 5. Hide any remaining products that still have order history but zero marketplace links
+        jdbc.update("UPDATE products p SET status = 'hidden'::product_status, updated_at = now() "
+                        + "WHERE p.tenant_id = ? AND NOT EXISTS ("
+                        + "SELECT 1 FROM product_skus s JOIN product_marketplace_links l ON l.sku_id = s.id AND l.tenant_id = s.tenant_id "
+                        + "WHERE s.tenant_id = p.tenant_id AND s.product_id = p.id"
+                        + ")", t);
     }
 }

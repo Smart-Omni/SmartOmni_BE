@@ -9,9 +9,11 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.http.HttpMethod;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
@@ -24,6 +26,12 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 @EnableWebSecurity
 @EnableMethodSecurity(prePostEnabled = true)
 public class ServiceSecurityAutoConfiguration {
+
+    /** TikTok Shop webhook receiver (integration service). Authenticated by HMAC signature in the controller. */
+    public static final String TIKTOK_WEBHOOK_PATH = "/api/v1/integrations/tiktok/webhooks";
+
+    /** Public storefront catalog (catalog service). Read-only; the tenant comes from the path, never from a JWT. */
+    public static final String PUBLIC_STOREFRONT_PRODUCTS_PATH = "/api/v1/products/public/**";
 
     @Bean
     @ConditionalOnMissingBean(TokenBlacklistValidator.class)
@@ -53,11 +61,17 @@ public class ServiceSecurityAutoConfiguration {
                                                           JwtTokenProvider jwtTokenProvider,
                                                           TokenBlacklistValidator tokenBlacklistValidator,
                                                           ObjectProvider<StringRedisTemplate> stringRedisTemplateProvider) throws Exception {
-        return http.csrf(csrf -> csrf.disable())
+        return http.csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .exceptionHandling(exceptions -> exceptions.authenticationEntryPoint(new JsonAuthenticationEntryPoint()))
                 .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplateProvider.getIfAvailable()), UsernamePasswordAuthenticationFilter.class)
                 .authorizeHttpRequests(requests -> requests
+                        .requestMatchers(PublicEndpointPaths.PUBLIC_AUTH_ONBOARDING_ERROR).permitAll()
                         .requestMatchers("/actuator/health", "/webhook/**", "/internal/jobs/**").permitAll()
+                        // TikTok webhooks carry an HMAC signature (verified by the controller), never a JWT.
+                        .requestMatchers(HttpMethod.POST, TIKTOK_WEBHOOK_PATH).permitAll()
+                        // Shoppers browse a store's catalog without an account.
+                        .requestMatchers(HttpMethod.GET, PUBLIC_STOREFRONT_PRODUCTS_PATH).permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .anyRequest().authenticated())
                 .build();

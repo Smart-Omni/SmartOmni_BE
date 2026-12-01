@@ -5,7 +5,7 @@ import com.smartomni.integration.client.shopee.ShopeeOrderClient;
 import com.smartomni.integration.client.shopee.ShopeeOrderClient.OrderListResult;
 import com.smartomni.integration.client.shopee.ShopeeOrderClient.OrderSummary;
 import com.smartomni.integration.client.shopee.ShopeeOrderClient.ShopeeOrderDetail;
-import com.smartomni.integration.dto.order.ShopeeOrderPayload;
+import com.smartomni.common.dto.WebhookOrderPayload;
 import com.smartomni.integration.entity.MarketplaceConnection;
 import com.smartomni.integration.service.order.ShopeeOrderSyncService;
 import com.smartomni.integration.service.shopee.ShopeeTenantConnections;
@@ -67,17 +67,40 @@ class ShopeeOrderControllerTest {
     }
 
     @Test
+    @DisplayName("listOrdersPage returns paginated ShopeeOrderPageResponse with cursor and totalCount")
+    void listOrdersPage_Success() {
+        OrderListResult page1 = new OrderListResult(List.of(new OrderSummary("SP01", "READY_TO_SHIP")), true, "50");
+        OrderListResult page2 = new OrderListResult(List.of(new OrderSummary("SP02", "COMPLETED")), false, "");
+        when(orderClient.getOrderList(eq(88L), any(), any(), eq(50), isNull(), any())).thenReturn(page1);
+        when(orderClient.getOrderList(eq(88L), any(), any(), eq(50), eq("50"), any())).thenReturn(page2);
+
+        ShopeeOrderDetail detail = new ShopeeOrderDetail("SP01", "READY_TO_SHIP", "VND", BigDecimal.TEN, null, null, null, List.of(), null, null, null, null, null, null, null);
+        when(orderClient.getOrderDetail(88L, List.of("SP01"))).thenReturn(List.of(detail));
+
+        ResponseEntity<ApiResponse<ShopeeOrderController.ShopeeOrderPageResponse>> res = controller.listOrdersPage(null, null, 50, null, "ALL");
+
+        assertEquals(HttpStatus.OK, res.getStatusCode());
+        assertNotNull(res.getBody());
+        assertEquals(1, res.getBody().getData().orders().size());
+        assertTrue(res.getBody().getData().more());
+        assertEquals("50", res.getBody().getData().nextCursor());
+        assertEquals(2, res.getBody().getData().totalCount());
+        assertEquals(1, res.getBody().getData().statusCounts().get("READY_TO_SHIP"));
+        assertEquals(1, res.getBody().getData().statusCounts().get("COMPLETED"));
+    }
+
+    @Test
     @DisplayName("syncSingleOrder returns synced payload")
     void syncSingleOrder_Success() {
-        ShopeeOrderPayload payload = ShopeeOrderPayload.builder()
+        WebhookOrderPayload payload = WebhookOrderPayload.builder()
                 .tenantId(1L)
                 .platform("SHOPEE")
                 .platformOrderId("SP01")
-                .status("TO_SHIP")
+                .orderStatus("READY_TO_SHIP")
                 .build();
         when(orderSyncService.syncOrder(connection, "SP01")).thenReturn(payload);
 
-        ResponseEntity<ApiResponse<ShopeeOrderPayload>> res = controller.syncSingleOrder("SP01");
+        ResponseEntity<ApiResponse<WebhookOrderPayload>> res = controller.syncSingleOrder("SP01");
 
         assertEquals(HttpStatus.OK, res.getStatusCode());
         assertNotNull(res.getBody());
@@ -87,11 +110,11 @@ class ShopeeOrderControllerTest {
     @Test
     @DisplayName("batchSyncOrders returns list of synced orders")
     void batchSyncOrders_Success() {
-        ShopeeOrderPayload payload = ShopeeOrderPayload.builder().platformOrderId("SP01").status("TO_SHIP").build();
+        WebhookOrderPayload payload = WebhookOrderPayload.builder().platformOrderId("SP01").orderStatus("READY_TO_SHIP").build();
         when(orderSyncService.syncOrdersBatch(eq(connection), any(), any(), any(), eq(50)))
                 .thenReturn(List.of(payload));
 
-        ResponseEntity<ApiResponse<List<ShopeeOrderPayload>>> res = controller.batchSyncOrders(null, null, "ALL", 50);
+        ResponseEntity<ApiResponse<List<WebhookOrderPayload>>> res = controller.batchSyncOrders(null, null, "ALL", 50);
 
         assertEquals(HttpStatus.OK, res.getStatusCode());
         assertNotNull(res.getBody());

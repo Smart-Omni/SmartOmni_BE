@@ -12,7 +12,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 /**
- * DTO yêu cầu tạo tài khoản Staff/Manager bởi Admin hoặc Tenant Owner.
+ * DTO yêu cầu tạo tài khoản Staff bởi Admin hoặc Tenant Owner.
  */
 @Data
 @Builder

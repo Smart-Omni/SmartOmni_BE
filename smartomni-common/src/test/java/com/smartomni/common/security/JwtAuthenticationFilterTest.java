@@ -41,6 +41,29 @@ class JwtAuthenticationFilterTest {
     }
 
     @Test
+    @DisplayName("JWT mang role STAFF cũ bị 401 TOKEN_REVOKED dù Redis vẫn ghi ACTIVE")
+    void legacyStaffTokenIsRevokedEvenWhenRedisSaysActive() throws Exception {
+        String token = "legacy-staff-token";
+        MockHttpServletRequest request = new MockHttpServletRequest("PATCH", "/api/v1/orders/1/status");
+        request.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(mock(io.jsonwebtoken.Claims.class));
+        when(jwtTokenProvider.getUserId(token)).thenReturn(10L);
+        when(jwtTokenProvider.getRole(token)).thenReturn("STAFF");
+        when(jwtTokenProvider.getTenantId(token)).thenReturn(100L);
+
+        new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate)
+                .doFilter(request, response, filterChain);
+
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("TOKEN_REVOKED"));
+        verifyNoInteractions(filterChain);
+        assertNull(SecurityContextHolder.getContext().getAuthentication());
+        assertNull(TenantContext.getTenantId());
+        assertNull(TenantContext.getCurrentRole());
+    }
+
+    @Test
     @DisplayName("Từ chối xác thực khi Token nằm trong Blacklist (sau khi logout)")
     void testDoFilter_TokenIsBlacklisted_RejectsAuthentication() throws Exception {
         String token = "blacklisted.jwt.token";
@@ -49,15 +72,54 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         when(tokenBlacklistValidator.isBlacklisted(token)).thenReturn(true);
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(mock(io.jsonwebtoken.Claims.class));
 
-        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator);
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate);
         filter.doFilter(request, response, filterChain);
 
-        verify(filterChain, times(1)).doFilter(request, response);
-        verify(jwtTokenProvider, never()).validateToken(anyString());
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("TOKEN_REVOKED"));
+        verifyNoInteractions(filterChain);
         assertNull(SecurityContextHolder.getContext().getAuthentication());
         assertNull(TenantContext.getCurrentUserId());
         assertNull(TenantContext.getTenantId());
+    }
+
+    @Test
+    void expiredTokenTakesPrecedenceOverBlacklist() throws Exception {
+        String token = "expired.jwt.token";
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/products");
+        request.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        when(jwtTokenProvider.parseClaims(token))
+                .thenThrow(new io.jsonwebtoken.ExpiredJwtException(null, null, "expired"));
+
+        new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate)
+                .doFilter(request, response, filterChain);
+
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("TOKEN_EXPIRED"));
+        assertTrue(response.getContentAsString().contains("\"success\":false"));
+        verifyNoInteractions(tokenBlacklistValidator, filterChain);
+    }
+
+    @Test
+    void actuallyExpiredJwtGetsTokenExpiredResponse() throws Exception {
+        JwtTokenProvider realProvider = new JwtTokenProvider();
+        org.springframework.test.util.ReflectionTestUtils.setField(realProvider, "jwtSecret",
+                "1234567890123456789012345678901234567890123456789012345678901234");
+        org.springframework.test.util.ReflectionTestUtils.setField(realProvider, "expirationMs", -1000L);
+        String token = realProvider.generateToken(42L, "MANAGER", 7L);
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/orders");
+        request.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+
+        new JwtAuthenticationFilter(realProvider, tokenBlacklistValidator, stringRedisTemplate)
+                .doFilter(request, response, filterChain);
+
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("\"code\":\"TOKEN_EXPIRED\""));
+        verifyNoInteractions(filterChain);
     }
 
     @Test
@@ -69,12 +131,16 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         when(tokenBlacklistValidator.isBlacklisted(token)).thenReturn(false);
-        when(jwtTokenProvider.validateToken(token)).thenReturn(true);
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(mock(io.jsonwebtoken.Claims.class));
         when(jwtTokenProvider.getUserId(token)).thenReturn(10L);
         when(jwtTokenProvider.getRole(token)).thenReturn("ADMIN");
         when(jwtTokenProvider.getTenantId(token)).thenReturn(100L);
 
-        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator);
+        when(jwtTokenProvider.getTokenVersion(token)).thenReturn(0L);
+        when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        when(values.get(UserAccessState.key(10L))).thenReturn("ACTIVE:0");
+
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate);
         filter.doFilter(request, response, filterChain);
 
         verify(filterChain, times(1)).doFilter(request, response);
@@ -88,6 +154,9 @@ class JwtAuthenticationFilterTest {
     @Mock
     private org.springframework.data.redis.core.StringRedisTemplate stringRedisTemplate;
 
+    @Mock
+    private org.springframework.data.redis.core.ValueOperations<String, String> values;
+
     @Test
     @DisplayName("Từ chối request với HTTP 403 khi Tenant bị khóa trong Redis (auth:tenant_locked:<tenantId>)")
     void testDoFilter_TenantIsLocked_RejectsWithHttp403Forbidden() throws Exception {
@@ -97,11 +166,14 @@ class JwtAuthenticationFilterTest {
         MockHttpServletResponse response = new MockHttpServletResponse();
 
         when(tokenBlacklistValidator.isBlacklisted(token)).thenReturn(false);
-        when(jwtTokenProvider.validateToken(token)).thenReturn(true);
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(mock(io.jsonwebtoken.Claims.class));
         when(jwtTokenProvider.getUserId(token)).thenReturn(10L);
         when(jwtTokenProvider.getRole(token)).thenReturn("ADMIN");
         when(jwtTokenProvider.getTenantId(token)).thenReturn(100L);
         when(jwtTokenProvider.getSubdomain(token)).thenReturn("locked-tenant");
+        when(jwtTokenProvider.getTokenVersion(token)).thenReturn(0L);
+        when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        when(values.get(UserAccessState.key(10L))).thenReturn("ACTIVE:0");
         when(stringRedisTemplate.hasKey("auth:tenant_locked:100")).thenReturn(true);
 
         JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate);
@@ -121,11 +193,114 @@ class JwtAuthenticationFilterTest {
         request.addHeader("Authorization", "Basic dXNlcjpwYXNz");
         MockHttpServletResponse response = new MockHttpServletResponse();
 
-        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator);
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate);
         filter.doFilter(request, response, filterChain);
 
         verify(filterChain, times(1)).doFilter(request, response);
         verify(tokenBlacklistValidator, never()).isBlacklisted(anyString());
         assertNull(SecurityContextHolder.getContext().getAuthentication());
+    }
+
+    @Test
+    void disabledUserTokenIsRejectedBeforeAuthentication() throws Exception {
+        String token = "disabled-token";
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", "/api/v1/products");
+        request.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(mock(io.jsonwebtoken.Claims.class));
+        when(jwtTokenProvider.getUserId(token)).thenReturn(10L);
+        when(jwtTokenProvider.getRole(token)).thenReturn("MANAGER");
+        when(jwtTokenProvider.getTokenVersion(token)).thenReturn(0L);
+        when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        when(values.get(UserAccessState.key(10L))).thenReturn("DISABLED:1");
+
+        new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate)
+                .doFilter(request, response, filterChain);
+
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("TOKEN_REVOKED"));
+        verifyNoInteractions(filterChain);
+    }
+
+    @Test
+    @DisplayName("JWT MANAGER hợp lệ thuộc tenant đi tiếp và nạp ROLE_MANAGER")
+    void staffTokenWithTenantAuthenticates() throws Exception {
+        String token = "staff-token";
+        MockHttpServletRequest request = new MockHttpServletRequest("PATCH", "/api/v1/orders/1/status");
+        request.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(mock(io.jsonwebtoken.Claims.class));
+        when(jwtTokenProvider.getUserId(token)).thenReturn(10L);
+        when(jwtTokenProvider.getRole(token)).thenReturn("MANAGER");
+        when(jwtTokenProvider.getTenantId(token)).thenReturn(100L);
+        when(jwtTokenProvider.getTokenVersion(token)).thenReturn(0L);
+        when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        when(values.get(UserAccessState.key(10L))).thenReturn("ACTIVE:0");
+
+        new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate)
+                .doFilter(request, response, filterChain);
+
+        verify(filterChain).doFilter(request, response);
+        assertEquals("MANAGER", TenantContext.getCurrentRole());
+        assertEquals(100L, TenantContext.getTenantId());
+        assertTrue(SecurityContextHolder.getContext().getAuthentication().getAuthorities()
+                .stream().anyMatch(a -> "ROLE_MANAGER".equals(a.getAuthority())));
+    }
+
+    @Test
+    @DisplayName("shouldNotFilter bỏ qua /api/v1/auth/** (trừ change-password), /api/v1/tenants/onboarding và /error")
+    void testShouldNotFilter_PublicAuthOnboardingAndErrorPaths() throws Exception {
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate);
+
+        MockHttpServletRequest loginRequest = new MockHttpServletRequest("POST", "/api/v1/auth/login");
+        loginRequest.addHeader("Authorization", "Bearer stale.locked.token");
+        MockHttpServletRequest onboardingRequest = new MockHttpServletRequest("POST", "/api/v1/tenants/onboarding");
+        MockHttpServletRequest errorRequest = new MockHttpServletRequest("GET", "/error");
+        MockHttpServletRequest changePasswordRequest = new MockHttpServletRequest("POST", "/api/v1/auth/change-password");
+        MockHttpServletRequest protectedRequest = new MockHttpServletRequest("GET", "/api/v1/products");
+
+        assertTrue(filter.shouldNotFilter(loginRequest));
+        assertTrue(filter.shouldNotFilter(onboardingRequest));
+        assertTrue(filter.shouldNotFilter(errorRequest));
+        assertFalse(filter.shouldNotFilter(changePasswordRequest));
+        assertFalse(filter.shouldNotFilter(protectedRequest));
+
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        filter.doFilter(loginRequest, response, filterChain);
+        verify(filterChain, times(1)).doFilter(loginRequest, response);
+        verify(tokenBlacklistValidator, never()).isBlacklisted(anyString());
+        verify(jwtTokenProvider, never()).parseClaims(anyString());
+    }
+
+    @Test
+    @DisplayName("MANAGER chưa thuộc cửa hàng (tenantId=null) bị chặn ở API tenant nhưng được gọi /users/me và /users/me/invitations")
+    void unassignedStaffBlockedFromTenantApisButAllowedOnSelfEndpoints() throws Exception {
+        String token = "staff.unassigned.token";
+        when(tokenBlacklistValidator.isBlacklisted(token)).thenReturn(false);
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(mock(io.jsonwebtoken.Claims.class));
+        when(jwtTokenProvider.getUserId(token)).thenReturn(20L);
+        when(jwtTokenProvider.getRole(token)).thenReturn("MANAGER");
+        when(jwtTokenProvider.getTenantId(token)).thenReturn(null);
+        when(jwtTokenProvider.getSubdomain(token)).thenReturn(null);
+        when(jwtTokenProvider.getTokenVersion(token)).thenReturn(0L);
+        when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        when(values.get(UserAccessState.key(20L))).thenReturn("ACTIVE:0");
+
+        JwtAuthenticationFilter filter = new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate);
+
+        MockHttpServletRequest tenantApiReq = new MockHttpServletRequest("GET", "/api/v1/products");
+        tenantApiReq.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse tenantApiRes = new MockHttpServletResponse();
+        filter.doFilter(tenantApiReq, tenantApiRes, filterChain);
+        assertEquals(403, tenantApiRes.getStatus());
+        assertTrue(tenantApiRes.getContentAsString().contains("MANAGER_NO_TENANT"));
+        verify(filterChain, never()).doFilter(tenantApiReq, tenantApiRes);
+
+        MockHttpServletRequest selfInvitationsReq = new MockHttpServletRequest("GET", "/api/v1/users/me/invitations");
+        selfInvitationsReq.addHeader("Authorization", "Bearer " + token);
+        MockHttpServletResponse selfInvitationsRes = new MockHttpServletResponse();
+        filter.doFilter(selfInvitationsReq, selfInvitationsRes, filterChain);
+        assertEquals(200, selfInvitationsRes.getStatus());
+        verify(filterChain, times(1)).doFilter(selfInvitationsReq, selfInvitationsRes);
     }
 }

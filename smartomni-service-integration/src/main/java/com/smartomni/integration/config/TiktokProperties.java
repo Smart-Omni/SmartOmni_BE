@@ -38,6 +38,8 @@ public class TiktokProperties {
      * POSTs code/state to the backend with the Tenant Admin's JWT.
      */
     private String redirectUri = "";
+    /** Exact callback URIs accepted from clients; the configured web redirect is always accepted. */
+    private List<String> allowedRedirectUris = new ArrayList<>();
 
     /** Token endpoints host (UNVERIFIED, secondary sources: https://auth.tiktok-shops.com). */
     private String tokenBaseUrl = "https://auth.tiktok-shops.com";
@@ -48,6 +50,16 @@ public class TiktokProperties {
 
     /** Shop OpenAPI host (official OAS server). */
     private String openApiBaseUrl = "https://open-api.tiktokglobalshop.com";
+    /** Public callback address registered for every TikTok webhook topic ({@code TIKTOK_WEBHOOK_URL}). */
+    private String webhookUrl = "";
+    /** Deprecated name of {@link #webhookUrl}, used only when it is empty ({@code TIKTOK_INVENTORY_WEBHOOK_URL}). */
+    private String inventoryWebhookUrl = "";
+
+    /** {@code webhookUrl}, falling back to the older {@code inventoryWebhookUrl}. */
+    public String resolveWebhookUrl() {
+        return webhookUrl != null && !webhookUrl.isBlank() ? webhookUrl.trim()
+                : inventoryWebhookUrl != null ? inventoryWebhookUrl.trim() : "";
+    }
 
     private Duration stateTtl = Duration.ofMinutes(10);
     private Duration accessTokenRefreshSkew = Duration.ofMinutes(5);

@@ -65,7 +65,7 @@ public class TiktokProductImportService {
         this.mapper = mapper;
     }
 
-    /** Admin/Manager entry point: imports for the caller tenant's connection. */
+    /** Admin/Staff entry point: imports for the caller tenant's connection. */
     public ImportReport importForCurrentTenant() {
         return importProducts(tenantConnections.requireConnected());
     }
@@ -84,13 +84,19 @@ public class TiktokProductImportService {
     public int syncWarehouses(MarketplaceConnection connection) {
         List<Warehouse> warehouses = catalog.listWarehouses(connection.getId());
         tx.executeWithoutResult(s -> {
+            List<String> seen = new java.util.ArrayList<>();
             for (Warehouse w : warehouses) {
                 if (w.id() == null || w.id().isBlank()) {
                     continue;
                 }
+                seen.add(w.id());
                 store.upsertWarehouse(connection.getId(), new CatalogMappingStore.WarehouseRow(w.id(), w.name(), w.type(), w.subType(),
                         w.effectStatus(), Boolean.TRUE.equals(w.isDefault()), w.address() == null ? null : w.address().city(),
                         w.address() == null ? null : w.address().regionCode()));
+            }
+            // Drop warehouses the platform no longer reports; an empty list is not trusted enough to wipe them all.
+            if (!seen.isEmpty()) {
+                store.deleteWarehousesNotIn(connection.getId(), seen);
             }
         });
         return warehouses.size();
@@ -118,7 +124,8 @@ public class TiktokProductImportService {
                     processProduct(connection, summary, run);
                 }
             });
-            status = run.counters().productsFailed() + run.skusConflicted + run.skusUnmatched > 0 ? "completed_with_errors" : "completed";
+            status = run.counters().productsFailed() + run.skusConflicted + run.skusUnmatched > 0 || !run.items.isEmpty()
+                    ? "completed_with_errors" : "completed";
         } catch (SkuLimitReached stop) {
             status = "stopped_sku_limit";
             error = "Plan SKU limit reached (" + run.skuLimit + "); import stopped. Upgrade the plan or remove SKUs, then run the import again.";
@@ -173,6 +180,12 @@ public class TiktokProductImportService {
         } catch (SkuLimitReached stop) {
             run.limitReached = true;
             run.addItem(summary.id(), null, "SKU_LIMIT", stop.getMessage());
+            // The limit rolled back this product's writes; a product imported by an earlier run still gets its main image.
+            try {
+                tx.executeWithoutResult(s -> saveMainImage(connection.getId(), null, dto));
+            } catch (DataAccessException e) {
+                run.addItem(summary.id(), null, "PERSIST_FAILED", safe(e));
+            }
             throw stop;
         } catch (DataAccessException e) {
             // e.g. a concurrent writer hit the unique (connection, external sku) index: nothing of this product was kept.
@@ -239,11 +252,13 @@ public class TiktokProductImportService {
                     store.updateLinkMeta(plan.link().id(), dto.getPlatformItemId(), v.getSellerSku() != null ? v.getSellerSku() : plan.link().sellerSku(),
                             v.getCurrency(), dto.getPlatformStatus(), productUrl(dto.getPlatformItemId()));
                     reportPrice(dto, v, priceChanges.apply(plan.link(), v.getPrice(), v.getCurrency()), run);
+                    initStock(plan.link().skuId(), dto, v, run);
                     changes++;
                 }
                 case LINK_EXISTING -> {
                     store.insertLink(plan.sku().id(), connectionId, dto.getPlatformItemId(), v.getExternalSkuId(), v.getSellerSku(), v.getCurrency(),
                             dto.getPlatformStatus(), productUrl(dto.getPlatformItemId()), v.getPrice());
+                    initStock(plan.sku().id(), dto, v, run);
                     run.skusLinked++;
                     changes++;
                 }
@@ -256,11 +271,13 @@ public class TiktokProductImportService {
                     long skuId = store.createSku(productId, v.getSellerSku(), v.getVariantName(), v.getPrice());
                     store.insertLink(skuId, connectionId, dto.getPlatformItemId(), v.getExternalSkuId(), v.getSellerSku(), v.getCurrency(),
                             dto.getPlatformStatus(), productUrl(dto.getPlatformItemId()), v.getPrice());
+                    initStock(skuId, dto, v, run);
                     run.skusCreated++;
                     changes++;
                 }
             }
         }
+        saveMainImage(connectionId, productId, dto);
         if (productCreated) {
             run.productsCreated++;
         } else if (changes > 0) {
@@ -269,6 +286,38 @@ public class TiktokProductImportService {
             run.productsSkipped++;
         }
         return run;
+    }
+
+    /** Stores the first platform image of the product (idempotent per url); productId null = resolve it from the existing links. */
+    private void saveMainImage(long connectionId, Long productId, MarketplaceProductDto dto) {
+        if (dto.getImageUrls() == null || dto.getImageUrls().isEmpty()) {
+            return;
+        }
+        Long resolved = productId != null ? productId
+                : store.findProductIdByPlatformItemId(connectionId, dto.getPlatformItemId()).orElse(null);
+        if (resolved != null) {
+            store.saveProductImage(resolved, dto.getImageUrls().get(0));
+        }
+    }
+
+    private void initStock(long skuId, MarketplaceProductDto dto, VariantDto variant, Run run) {
+        if (variant.getStock() == null || variant.getStock().isEmpty()) {
+            run.addItem(dto.getPlatformItemId(), variant.getExternalSkuId(), "STOCK_MISSING", "TikTok did not provide SKU stock");
+            return;
+        }
+        long total = 0;
+        for (MarketplaceProductDto.StockDto stock : variant.getStock()) {
+            if (stock.getQuantity() == null || stock.getQuantity() < 0) {
+                run.addItem(dto.getPlatformItemId(), variant.getExternalSkuId(), "STOCK_MISSING", "TikTok provided incomplete SKU stock");
+                return;
+            }
+            total += stock.getQuantity();
+            if (total > Integer.MAX_VALUE) {
+                run.addItem(dto.getPlatformItemId(), variant.getExternalSkuId(), "STOCK_MISSING", "TikTok SKU stock exceeds supported range");
+                return;
+            }
+        }
+        store.initInventoryIfAbsent(skuId, (int) total);
     }
 
     private Plan plan(long connectionId, VariantDto v, Map<String, Integer> sellerSkuCounts) {

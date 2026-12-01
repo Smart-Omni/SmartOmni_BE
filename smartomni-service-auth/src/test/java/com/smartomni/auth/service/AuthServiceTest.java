@@ -72,6 +72,10 @@ class AuthServiceTest {
     @BeforeEach
     void setUp() {
         lenient().when(stringRedisTemplate.opsForValue()).thenReturn(valueOperations);
+        lenient().when(stringRedisTemplate.execute(
+                org.mockito.ArgumentMatchers.<org.springframework.data.redis.core.script.RedisScript<Long>>any(),
+                org.mockito.ArgumentMatchers.anyList(), org.mockito.ArgumentMatchers.anyString()))
+                .thenReturn(1L);
 
         authService = new AuthServiceImpl(
                 userRepository,
@@ -113,7 +117,7 @@ class AuthServiceTest {
         when(userRepository.findByEmail("admin@smartshop.vn")).thenReturn(Optional.of(sampleUser));
         when(passwordEncoder.matches("Password123@", sampleUser.getPasswordHash())).thenReturn(true);
         when(tenantLookupRepository.findBySubdomain("smartshop")).thenReturn(Optional.of(sampleTenant));
-        when(jwtTokenProvider.generateToken(1L, "ADMIN", 100L, "smartshop")).thenReturn("mocked.jwt.token");
+        when(jwtTokenProvider.generateToken(1L, "ADMIN", 100L, "smartshop", 0L)).thenReturn("mocked.jwt.token");
 
         AuthResponse response = authService.login(request);
 
@@ -146,7 +150,7 @@ class AuthServiceTest {
         when(userRepository.findByEmail("admin@smartshop.vn")).thenReturn(Optional.of(sampleUser));
         when(passwordEncoder.matches("Password123@", sampleUser.getPasswordHash())).thenReturn(true);
         when(tenantLookupRepository.findById(100L)).thenReturn(Optional.of(sampleTenant));
-        when(jwtTokenProvider.generateToken(1L, "ADMIN", 100L, "smartshop")).thenReturn("mocked.jwt.token");
+        when(jwtTokenProvider.generateToken(1L, "ADMIN", 100L, "smartshop", 0L)).thenReturn("mocked.jwt.token");
 
         AuthResponse response = authService.login(request);
 
@@ -304,7 +308,7 @@ class AuthServiceTest {
         when(valueOperations.get(AuthServiceImpl.REDIS_PREFIX_REFRESH + "valid-refresh-token")).thenReturn("1");
         when(userRepository.findById(1L)).thenReturn(Optional.of(sampleUser));
         when(tenantLookupRepository.findById(100L)).thenReturn(Optional.of(sampleTenant));
-        when(jwtTokenProvider.generateToken(1L, "ADMIN", 100L, "smartshop")).thenReturn("new.jwt.access.token");
+        when(jwtTokenProvider.generateToken(1L, "ADMIN", 100L, "smartshop", 0L)).thenReturn("new.jwt.access.token");
 
         AuthResponse response = authService.refreshToken(request);
 
@@ -350,16 +354,17 @@ class AuthServiceTest {
     }
 
     @Test
-    @DisplayName("evictTenantSessions: Đặt cờ Redis auth:tenant_locked và thu hồi refresh tokens của mọi user thuộc tenant")
+    @DisplayName("evictTenantSessions: Đặt cờ Redis auth:tenant_locked không TTL và thu hồi phiên của mọi user thuộc tenant")
     void testEvictTenantSessions_Success() {
         when(userRepository.findByTenantId(100L)).thenReturn(java.util.List.of(sampleUser));
         when(valueOperations.get(AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + 1L)).thenReturn("refresh-token-1");
 
         authService.evictTenantSessions(100L);
 
-        verify(valueOperations).set("auth:tenant_locked:100", "LOCKED", 24L, java.util.concurrent.TimeUnit.HOURS);
+        verify(valueOperations).set("auth:tenant_locked:100", "LOCKED");
         verify(stringRedisTemplate).delete(AuthServiceImpl.REDIS_PREFIX_REFRESH + "refresh-token-1");
         verify(stringRedisTemplate).delete(AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + 1L);
+        verify(stringRedisTemplate).delete(com.smartomni.common.security.UserAccessState.key(1L));
     }
 
     @Test
@@ -388,7 +393,7 @@ class AuthServiceTest {
         savedUser.setId(2L);
 
         when(userRepository.save(any(User.class))).thenReturn(savedUser);
-        when(jwtTokenProvider.generateToken(2L, "CUSTOMER", null, null)).thenReturn("jwt.token.newuser");
+        when(jwtTokenProvider.generateToken(2L, "CUSTOMER", null, null, 0L)).thenReturn("jwt.token.newuser");
 
         AuthResponse response = authService.register(request);
 
@@ -400,6 +405,152 @@ class AuthServiceTest {
         assertNull(response.getUserInfo().getTenantId());
         assertNull(response.getUserInfo().getSubdomain());
         verify(userRepository).save(any(User.class));
+    }
+
+    @Test
+    @DisplayName("Đăng ký thành công với subdomain cửa hàng -> gán tenantId và subdomain")
+    void testRegister_WithSubdomain_LinksTenant() {
+        com.smartomni.auth.dto.RegisterRequest request = com.smartomni.auth.dto.RegisterRequest.builder()
+                .email("buyer@smartshop.vn")
+                .password("Password123@")
+                .fullName("Buyer One")
+                .subdomain("SmartShop")
+                .build();
+
+        when(userRepository.findByEmail("buyer@smartshop.vn")).thenReturn(Optional.empty());
+        when(tenantLookupRepository.findBySubdomain("smartshop")).thenReturn(Optional.of(sampleTenant));
+        when(passwordEncoder.encode("Password123@")).thenReturn("$2a$10$encodedPassword");
+
+        User savedUser = User.builder()
+                .email("buyer@smartshop.vn")
+                .passwordHash("$2a$10$encodedPassword")
+                .fullName("Buyer One")
+                .role(User.UserRole.CUSTOMER)
+                .status(User.UserStatus.ACTIVE)
+                .build();
+        savedUser.setId(5L);
+        savedUser.setTenantId(100L);
+
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> {
+            User u = inv.getArgument(0);
+            assertEquals(100L, u.getTenantId());
+            return savedUser;
+        });
+        when(jwtTokenProvider.generateToken(5L, "CUSTOMER", 100L, "smartshop", 0L)).thenReturn("jwt.token.storeuser");
+
+        AuthResponse response = authService.register(request);
+
+        assertNotNull(response);
+        assertEquals("jwt.token.storeuser", response.getAccessToken());
+        assertEquals(100L, response.getUserInfo().getTenantId());
+        assertEquals("smartshop", response.getUserInfo().getSubdomain());
+    }
+
+    @Test
+    @DisplayName("Đăng ký tài khoản MANAGER (Guest) không cần cửa hàng -> tenantId = null, role = MANAGER")
+    void testRegister_WithStaffRole_Success() {
+        com.smartomni.auth.dto.RegisterRequest request = com.smartomni.auth.dto.RegisterRequest.builder()
+                .email("staff.guest@smartshop.vn")
+                .password("Password123@")
+                .fullName("Staff Guest")
+                .role("MANAGER")
+                .build();
+
+        when(userRepository.findByEmail("staff.guest@smartshop.vn")).thenReturn(Optional.empty());
+        when(passwordEncoder.encode("Password123@")).thenReturn("$2a$10$encodedPassword");
+
+        User savedUser = User.builder()
+                .email("staff.guest@smartshop.vn")
+                .passwordHash("$2a$10$encodedPassword")
+                .fullName("Staff Guest")
+                .role(User.UserRole.MANAGER)
+                .status(User.UserStatus.ACTIVE)
+                .build();
+        savedUser.setId(7L);
+        savedUser.setTenantId(null);
+
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> {
+            User u = inv.getArgument(0);
+            assertEquals(User.UserRole.MANAGER, u.getRole());
+            assertNull(u.getTenantId());
+            return savedUser;
+        });
+        when(jwtTokenProvider.generateToken(7L, "MANAGER", null, null, 0L)).thenReturn("jwt.token.staff");
+
+        AuthResponse response = authService.register(request);
+
+        assertEquals("jwt.token.staff", response.getAccessToken());
+        assertEquals("MANAGER", response.getUserInfo().getRole());
+        assertNull(response.getUserInfo().getTenantId());
+        assertNull(response.getUserInfo().getSubdomain());
+    }
+
+    @Test
+    @DisplayName("Đăng ký thất bại 400 INVALID_ROLE khi tự đăng ký role TENANT_ADMIN")
+    void testRegister_WithInvalidRole_ThrowsBadRequest() {
+        com.smartomni.auth.dto.RegisterRequest request = com.smartomni.auth.dto.RegisterRequest.builder()
+                .email("hacker@smartshop.vn")
+                .password("Password123@")
+                .fullName("Hacker")
+                .role("TENANT_ADMIN")
+                .build();
+
+        when(userRepository.findByEmail("hacker@smartshop.vn")).thenReturn(Optional.empty());
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> authService.register(request));
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getHttpStatus());
+        assertEquals("INVALID_ROLE", ex.getErrorCode());
+    }
+
+    @Test
+    @DisplayName("Đăng ký thất bại 404 STORE_NOT_FOUND khi subdomain không tồn tại")
+    void testRegister_WithUnknownSubdomain_ThrowsNotFound() {
+        com.smartomni.auth.dto.RegisterRequest request = com.smartomni.auth.dto.RegisterRequest.builder()
+                .email("buyer2@smartshop.vn")
+                .password("Password123@")
+                .fullName("Buyer Two")
+                .subdomain("missing-store")
+                .build();
+
+        when(userRepository.findByEmail("buyer2@smartshop.vn")).thenReturn(Optional.empty());
+        when(tenantLookupRepository.findBySubdomain("missing-store")).thenReturn(Optional.empty());
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> authService.register(request));
+        assertEquals(HttpStatus.NOT_FOUND, ex.getHttpStatus());
+        assertEquals("STORE_NOT_FOUND", ex.getErrorCode());
+    }
+
+    @Test
+    @DisplayName("Đăng ký thành công với tenantId -> gán tenantId và subdomain")
+    void testRegister_WithTenantId_LinksTenant() {
+        com.smartomni.auth.dto.RegisterRequest request = com.smartomni.auth.dto.RegisterRequest.builder()
+                .email("buyer3@smartshop.vn")
+                .password("Password123@")
+                .fullName("Buyer Three")
+                .tenantId(100L)
+                .build();
+
+        when(userRepository.findByEmail("buyer3@smartshop.vn")).thenReturn(Optional.empty());
+        when(tenantLookupRepository.findById(100L)).thenReturn(Optional.of(sampleTenant));
+        when(passwordEncoder.encode("Password123@")).thenReturn("$2a$10$encodedPassword");
+
+        User savedUser = User.builder()
+                .email("buyer3@smartshop.vn")
+                .passwordHash("$2a$10$encodedPassword")
+                .fullName("Buyer Three")
+                .role(User.UserRole.CUSTOMER)
+                .status(User.UserStatus.ACTIVE)
+                .build();
+        savedUser.setId(6L);
+        savedUser.setTenantId(100L);
+
+        when(userRepository.save(any(User.class))).thenReturn(savedUser);
+        when(jwtTokenProvider.generateToken(6L, "CUSTOMER", 100L, "smartshop", 0L)).thenReturn("jwt.token.tenantid");
+
+        AuthResponse response = authService.register(request);
+
+        assertEquals(100L, response.getUserInfo().getTenantId());
+        assertEquals("smartshop", response.getUserInfo().getSubdomain());
     }
 
     @Test

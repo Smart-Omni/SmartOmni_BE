@@ -1,12 +1,18 @@
 package com.smartomni.migrations;
 
+import com.smartomni.auth.dto.AuthResponse;
 import com.smartomni.auth.dto.LoginRequest;
 import com.smartomni.auth.service.AuthService;
 import com.smartomni.catalog.entity.Product;
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.common.persistence.RlsSession;
 import com.smartomni.common.security.JwtTokenProvider;
+import com.smartomni.common.tenant.SubdomainContextFilter;
 import com.smartomni.common.tenant.TenantContext;
+import com.smartomni.common.tenant.TenantPlanResolver;
+import com.smartomni.common.tenant.TenantProperties;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import com.smartomni.inventory.entity.InventoryOutboxEvent;
 import com.smartomni.order.entity.Order;
 import io.zonky.test.db.postgres.embedded.EmbeddedPostgres;
@@ -31,6 +37,8 @@ import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import javax.sql.DataSource;
+import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -163,22 +171,30 @@ class DatabaseMigrationTest {
             for (var future : futures) {
                 applied += future.get(60, java.util.concurrent.TimeUnit.SECONDS);
             }
-            assertEquals(16, applied);
+            assertEquals(35, applied);
         } finally {
             start.countDown();
             executor.shutdownNow();
         }
         assertEquals(0, flyway(url).migrate().migrationsExecuted);
         try (Connection admin = connect(url, "postgres")) {
-            assertEquals(47, count(admin,
+            assertEquals(61, count(admin,
                     "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename <> 'flyway_schema_history'"));
-            assertEquals(47, count(admin,
+            assertEquals(61, count(admin,
                     "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
             assertEquals(24, count(admin,
                     "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace AND typtype='e'"));
             assertTrue(count(admin,
                     "SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'") > 50);
-            assertEquals(16, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(35, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(5, count(admin,
+                    "SELECT count(*) FROM pg_class WHERE relname IN ('sales_calendar_decisions','ai_planning_configs','ai_advisor_snapshots','ai_conversations','ai_messages') AND relrowsecurity AND relforcerowsecurity"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name='token_version' AND is_nullable='NO'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM pg_class WHERE relname='tiktok_sync_checkpoints' AND relrowsecurity AND relforcerowsecurity"));
+            assertEquals(2, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND column_name IN ('platform_updated_at','reconciliation_reason')"));
+            assertEquals(4, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='orders' AND is_nullable='YES' AND data_type='timestamp with time zone' AND column_name IN ('platform_rts_at','platform_collected_at','platform_delivered_at','platform_cancelled_at')"));
+            assertEquals(2, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='returns_refunds' AND column_name IN ('marketplace_status','marketplace_updated_at')"));
+            assertEquals(2, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='loyalty_reward_campaigns' AND column_name IN ('min_order_amount','max_discount_amount')"));
             execute(admin, Files.readString(Path.of("..", "scripts", "db", "verify-schema.sql")));
         }
         try (Connection app = connect(url, "smartomni_app")) {
@@ -414,9 +430,10 @@ class DatabaseMigrationTest {
             execute(admin,
                     "INSERT INTO marketplace_connections(tenant_id,platform,shop_id) VALUES (1,'shopee','shop-a'),(1,'storefront','web')");
             execute(admin,
-                    "INSERT INTO customer_accounts(tenant_id,email,password_hash) VALUES (1,'one@example.test','test-hash'),(2,'two@example.test','test-hash')");
-            execute(admin,
-                    "INSERT INTO users(tenant_id,email,password_hash,role) VALUES (1,'staff@example.test','test-hash','manager')");
+                    "INSERT INTO users(tenant_id,email,password_hash,role) VALUES "
+                            + "(1,'one@example.test','test-hash','customer'),"
+                            + "(2,'two@example.test','test-hash','customer'),"
+                            + "(1,'manager@example.test','test-hash','manager')");
             execute(admin,
                     "INSERT INTO orders(tenant_id,connection_id,platform,platform_order_id,status,total_amount,completed_at,eligible_for_points_at) VALUES "
                             + "(1,1,'shopee','pending','pending',500999,now()-interval '10 days',now()-interval '1 day'),"
@@ -425,7 +442,7 @@ class DatabaseMigrationTest {
                             + "(1,1,'shopee','other','completed',500999,now()-interval '10 days',now()-interval '1 day')");
             execute(admin,
                     "INSERT INTO loyalty_reward_campaigns(tenant_id,connection_id,created_by,name,discount_percent,required_points,quantity,provisioning_mode,status,starts_at,ends_at) VALUES "
-                            + "(1,1,1,'Silver 10%',10,500,1,'import','active',now()-interval '1 day',now()+interval '30 days')");
+                            + "(1,1,3,'Silver 10%',10,500,1,'import','active',now()-interval '1 day',now()+interval '30 days')");
             assertThrows(Exception.class, () -> execute(admin,
                     "INSERT INTO loyalty_voucher_codes(tenant_id,connection_id,code,points_cost,expires_at) VALUES (1,2,'WEB',10,now()+interval '1 day')"));
         }
@@ -485,7 +502,7 @@ class DatabaseMigrationTest {
             assertEquals(500, count(app, "SELECT total_points FROM loyalty_point_accounts WHERE customer_id=1"));
             assertEquals(1, count(app,
                     "SELECT count(*) FROM loyalty_reward_requests WHERE status='issued' AND code='SHOP-10'"));
-            assertEquals(0, count(app, "SELECT count(*) FROM customer_accounts WHERE tenant_id=2"));
+            assertEquals(0, count(app, "SELECT count(*) FROM users WHERE tenant_id=2"));
             long claimId = count(app, "SELECT id FROM loyalty_claims WHERE order_id=3");
             execute(app,
                     "INSERT INTO loyalty_point_ledger(tenant_id,customer_id,claim_id,reason,points_delta) VALUES (1,1,"
@@ -500,6 +517,108 @@ class DatabaseMigrationTest {
                     "INSERT INTO loyalty_point_ledger(tenant_id,customer_id,claim_id,reason,points_delta) VALUES (1,1,"
                             + claimId + ",'reverse',-500)"));
             app.rollback();
+        }
+    }
+
+    @Test
+    void v21AndV26KeepManagerDataWithoutLosingRows() throws Exception {
+        String url = newDatabase();
+        Flyway v20 = Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
+                .defaultSchema("public").locations("classpath:db/migration").target("20")
+                .baselineOnMigrate(false).cleanDisabled(true).load();
+        assertEquals(20, v20.migrate().migrationsExecuted);
+        long usersBefore;
+        long historyBefore;
+        long invitationsBefore;
+        try (Connection admin = connect(url, "postgres")) {
+            assertEquals(1, count(admin, "SELECT count(*) FROM pg_enum e JOIN pg_type t ON t.oid=e.enumtypid "
+                    + "WHERE t.typname='user_role' AND e.enumlabel='manager'"));
+            execute(admin, "INSERT INTO tenants(name,subdomain) VALUES ('A','a'),('B','b')");
+            execute(admin, "INSERT INTO marketplace_connections(tenant_id,platform,shop_id) VALUES (1,'shopee','shop-a')");
+            execute(admin, "INSERT INTO users(tenant_id,email,password_hash,role) VALUES "
+                    + "(1,'manager@a.test','h','manager'),(1,'admin@a.test','h','admin'),"
+                    + "(1,'tadmin@a.test','h','tenant_admin'),(2,'manager@b.test','h','manager'),(1,'staff@a.test','h','staff')");
+            execute(admin, "INSERT INTO staff_invitations(tenant_id,invited_email,role,status,invited_by,expires_at) VALUES "
+                    + "(1,'m1@a.test','MANAGER','PENDING',2,now()+interval '3 days'),"
+                    + "(1,'m2@a.test','MANAGER','ACCEPTED',2,now()+interval '3 days'),"
+                    + "(1,'s1@a.test','MANAGER','PENDING',2,now()+interval '3 days')");
+            execute(admin, "INSERT INTO orders(tenant_id,connection_id,platform,platform_order_id,status,total_amount) "
+                    + "VALUES (1,1,'shopee','o1','pending',1000)");
+            execute(admin, "INSERT INTO order_status_history(order_id,tenant_id,status,source,changed_by) VALUES "
+                    + "(1,1,'pending','manager',1),(1,1,'to_ship','manager',1),"
+                    + "(1,1,'shipped','marketplace_webhook',NULL),(1,1,'completed','system',NULL)");
+            execute(admin, "INSERT INTO loyalty_reward_campaigns(tenant_id,connection_id,created_by,name,discount_percent,"
+                    + "required_points,quantity,provisioning_mode,status,starts_at,ends_at) VALUES "
+                    + "(1,1,1,'Created by manager',10,500,1,'import','active',now(),now()+interval '30 days')");
+            assertEquals(2, count(admin, "SELECT count(*) FROM users WHERE role='manager'"));
+            usersBefore = count(admin, "SELECT count(*) FROM users");
+            historyBefore = count(admin, "SELECT count(*) FROM order_status_history");
+            invitationsBefore = count(admin, "SELECT count(*) FROM staff_invitations");
+        }
+
+        assertEquals(15, flyway(url).migrate().migrationsExecuted);
+
+        try (Connection admin = connect(url, "postgres")) {
+            assertEquals(usersBefore, count(admin, "SELECT count(*) FROM users"));
+            assertEquals(historyBefore, count(admin, "SELECT count(*) FROM order_status_history"));
+            assertEquals(invitationsBefore, count(admin, "SELECT count(*) FROM staff_invitations"));
+            assertEquals(35, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@a.test'"));
+            assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@b.test'"));
+            assertEquals(3, count(admin, "SELECT count(*) FROM users WHERE role='manager'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM users WHERE role='admin'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM users WHERE role='tenant_admin'"));
+            assertEquals(3, count(admin, "SELECT count(*) FROM staff_invitations WHERE role='MANAGER'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM staff_invitations WHERE invited_email='m1@a.test' AND status='PENDING'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM staff_invitations WHERE invited_email='m2@a.test' AND status='ACCEPTED'"));
+            assertEquals(2, count(admin, "SELECT count(*) FROM order_status_history WHERE source='staff'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM order_status_history WHERE source='marketplace_webhook'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM order_status_history WHERE source='system'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM order_status_history "
+                    + "WHERE status='to_ship' AND tenant_id=1 AND order_id=1 AND changed_by=1"));
+            assertEquals(0, count(admin, "SELECT count(*) FROM pg_type WHERE typname IN ('user_role_old','order_change_source_old')"));
+            assertEquals("super_admin,admin,tenant_admin,customer,manager", string(admin,
+                    "SELECT string_agg(e.enumlabel::text, ',' ORDER BY e.enumsortorder) FROM pg_enum e "
+                            + "JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='user_role'"));
+            assertEquals("staff,marketplace_webhook,system", string(admin,
+                    "SELECT string_agg(e.enumlabel::text, ',' ORDER BY e.enumsortorder) FROM pg_enum e "
+                            + "JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='order_change_source'"));
+            assertThrows(Exception.class, () -> execute(admin,
+                    "INSERT INTO users(tenant_id,email,password_hash,role) VALUES (1,'x@a.test','h','staff')"));
+            assertThrows(Exception.class, () -> execute(admin,
+                    "INSERT INTO staff_invitations(tenant_id,invited_email,role,invited_by,expires_at) "
+                            + "VALUES (1,'x@a.test','STAFF',2,now()+interval '1 day')"));
+            assertEquals(61, count(admin, "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace "
+                    + "AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
+            execute(admin, Files.readString(Path.of("..", "scripts", "db", "verify-schema.sql")));
+        }
+        try (Connection app = connect(url, "smartomni_app")) {
+            app.setAutoCommit(false);
+            RlsSession.set(app, "app.tenant_id", "1");
+            RlsSession.set(app, "app.user_role", "manager");
+            assertEquals(4, count(app, "SELECT count(*) FROM users"));
+            assertEquals(0, count(app, "SELECT count(*) FROM users WHERE tenant_id=2"));
+            // The campaign trigger accepts a manager creator and still rejects other roles.
+            execute(app, "INSERT INTO loyalty_reward_campaigns(tenant_id,connection_id,created_by,name,discount_percent,"
+                    + "required_points,quantity,provisioning_mode,status,starts_at,ends_at) VALUES "
+                    + "(1,1,1,'Created by manager',10,500,1,'import','active',now(),now()+interval '30 days')");
+            app.rollback();
+            RlsSession.set(app, "app.tenant_id", "1");
+            RlsSession.set(app, "app.user_role", "manager");
+            assertThrows(Exception.class, () -> execute(app, "INSERT INTO loyalty_reward_campaigns(tenant_id,connection_id,"
+                    + "created_by,name,discount_percent,required_points,quantity,provisioning_mode,status,starts_at,ends_at) VALUES "
+                    + "(1,1,4,'Created by other tenant user',10,500,1,'import','active',now(),now()+interval '30 days')"));
+            app.rollback();
+        }
+        try (var context = boot(url)) {
+            assertNotNull(context.getBean(EntityManagerFactory.class));
+        }
+    }
+
+    private static String string(Connection connection, String sql) throws Exception {
+        try (var statement = connection.createStatement(); ResultSet result = statement.executeQuery(sql)) {
+            assertTrue(result.next());
+            return result.getString(1);
         }
     }
 
@@ -525,7 +644,7 @@ class DatabaseMigrationTest {
         assertThrows(FlywayException.class, invalid::migrate);
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(0, count(admin, "SELECT count(*) FROM pg_tables WHERE tablename='should_rollback'"));
-            assertEquals(16, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(35, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
         }
     }
 
@@ -549,7 +668,7 @@ class DatabaseMigrationTest {
         Flyway baseline = Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
                 .defaultSchema("public").baselineVersion("5").load();
         baseline.baseline();
-        assertEquals(11, flyway(url).migrate().migrationsExecuted);
+        assertEquals(30, flyway(url).migrate().migrationsExecuted);
         try (var context = boot(url)) {
             assertNotNull(context.getBean(EntityManagerFactory.class));
         }
@@ -591,6 +710,194 @@ class DatabaseMigrationTest {
             assertEquals(1, count(admin, "SELECT count(*) FROM products WHERE tenant_id IS NULL"));
             assertEquals(1, count(admin,
                     "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='products' AND column_name='id' AND data_type='integer'"));
+        }
+    }
+
+    @Test
+    void subdomainContextFilterResolvesTenantPlanAndEnforcesPostgresRls() throws Exception {
+        String url = newDatabase();
+        try (var context = boot(url)) {
+            try (Connection admin = connect(url, "postgres")) {
+                execute(admin, "INSERT INTO subscription_plans(name, max_marketplace_connections, max_skus) "
+                        + "VALUES ('FREE', 1, 100), ('PRO', 10, 10000) ON CONFLICT (name) DO NOTHING");
+                execute(admin, "INSERT INTO tenants(name, subdomain, plan_id, status) VALUES "
+                        + "('ABC Store', 'abc', (SELECT id FROM subscription_plans WHERE name = 'PRO'), 'active'), "
+                        + "('Free Shop', 'free-shop', (SELECT id FROM subscription_plans WHERE name = 'FREE'), 'active')");
+                execute(admin, "INSERT INTO products(tenant_id, name) VALUES (1, 'Pro Exclusive'), (2, 'Free Item')");
+            }
+
+            DataSource dataSource = context.getBean(DataSource.class);
+            TransactionTemplate transactions = context.getBean(TransactionTemplate.class);
+            EntityManager em = SharedEntityManagerCreator.createSharedEntityManager(
+                    context.getBean(EntityManagerFactory.class));
+            SubdomainContextFilter filter = new SubdomainContextFilter(
+                    new TenantProperties(),
+                    new TenantPlanResolver(dataSource));
+
+            assertSubdomainFilterScope(filter, transactions, em, "abc.lvh.me:8085", "abc", 1L, "PRO", "Pro Exclusive");
+            assertSubdomainFilterScope(filter, transactions, em, "free-shop.localhost:8085", "free-shop", 2L, "FREE", "Free Item");
+            assertSubdomainFilterScope(filter, transactions, em, "abc.smartomni.vn", "abc", 1L, "PRO", "Pro Exclusive");
+        }
+    }
+
+    private static void assertSubdomainFilterScope(SubdomainContextFilter filter,
+                                                   TransactionTemplate transactions,
+                                                   EntityManager em,
+                                                   String hostHeader,
+                                                   String expectedSubdomain,
+                                                   Long expectedTenantId,
+                                                   String expectedPlan,
+                                                   String expectedProductName) throws Exception {
+        TenantContext.clear();
+        HttpServletRequest request = (HttpServletRequest) Proxy.newProxyInstance(
+                DatabaseMigrationTest.class.getClassLoader(),
+                new Class<?>[]{HttpServletRequest.class},
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "getHeader" -> "Host".equalsIgnoreCase((String) args[0]) ? hostHeader : null;
+                    case "getServerName" -> hostHeader.split(":")[0];
+                    case "getRequestURI", "getServletPath" -> "/api/v1/products";
+                    case "getMethod" -> "GET";
+                    case "getDispatcherType" -> jakarta.servlet.DispatcherType.REQUEST;
+                    default -> {
+                        Class<?> rt = method.getReturnType();
+                        if (rt == boolean.class) yield false;
+                        if (rt == int.class) yield 0;
+                        if (rt == long.class) yield 0L;
+                        yield null;
+                    }
+                });
+        HttpServletResponse response = (HttpServletResponse) Proxy.newProxyInstance(
+                DatabaseMigrationTest.class.getClassLoader(),
+                new Class<?>[]{HttpServletResponse.class},
+                (proxy, method, args) -> method.getReturnType() == boolean.class ? false : null);
+
+        List<String> visibleProducts = new ArrayList<>();
+        filter.doFilter(request, response, (req, res) -> {
+            assertEquals(expectedSubdomain, TenantContext.getCurrentSubdomain());
+            assertEquals(expectedTenantId, TenantContext.getTenantId());
+            assertEquals(expectedPlan, TenantContext.getSubscriptionPlan());
+
+            transactions.executeWithoutResult(status -> {
+                List<Product> products = em.createQuery("from Product", Product.class).getResultList();
+                products.forEach(p -> visibleProducts.add(p.getName()));
+            });
+        });
+
+        assertEquals(List.of(expectedProductName), visibleProducts);
+        assertNull(TenantContext.getTenantId());
+        assertNull(TenantContext.getSubscriptionPlan());
+        assertNull(TenantContext.getCurrentSubdomain());
+    }
+
+    @Test
+    void v18SeedsSubscriptionPlansAndAllowsPublicActiveTenantSelect() throws Exception {
+        String url = newDatabase();
+        try (var context = boot(url)) {
+            try (Connection admin = connect(url, "postgres")) {
+                assertEquals(2, count(admin, "SELECT count(*) FROM subscription_plans WHERE name IN ('FREE', 'PRO')"));
+                assertEquals(1, count(admin,
+                        "SELECT count(*) FROM plan_feature_flags f JOIN subscription_plans p ON p.id = f.plan_id "
+                                + "WHERE p.name = 'FREE' AND f.feature_key = 'ai_features' AND f.enabled = false"));
+                assertEquals(1, count(admin,
+                        "SELECT count(*) FROM plan_feature_flags f JOIN subscription_plans p ON p.id = f.plan_id "
+                                + "WHERE p.name = 'PRO' AND f.feature_key = 'ai_features' AND f.enabled = true"));
+
+                execute(admin, "INSERT INTO tenants(name, subdomain, plan_id, status) VALUES "
+                        + "('Public Active Shop', 'public-active', (SELECT id FROM subscription_plans WHERE name = 'FREE'), 'active'), "
+                        + "('Locked Shop', 'locked-shop', (SELECT id FROM subscription_plans WHERE name = 'FREE'), 'locked')");
+            }
+
+            try (Connection app = connect(url, "smartomni_app")) {
+                assertEquals(1, count(app, "SELECT count(*) FROM tenants WHERE subdomain = 'public-active'"));
+                assertEquals(0, count(app, "SELECT count(*) FROM tenants WHERE subdomain = 'locked-shop'"));
+            }
+        }
+    }
+
+    @Test
+    void staffInvitationFlowEnforcesRlsAndIssuesTenantBoundToken() throws Exception {
+        String url = newDatabase();
+        try (var context = boot(url)) {
+            long tenantId;
+            long adminId;
+            try (Connection admin = connect(url, "postgres")) {
+                execute(admin, "INSERT INTO tenants(name, subdomain, plan_id, status) VALUES "
+                        + "('Invite Shop', 'invite-shop', (SELECT id FROM subscription_plans WHERE name = 'FREE'), 'active')");
+                tenantId = count(admin, "SELECT id FROM tenants WHERE subdomain = 'invite-shop'");
+                execute(admin, "INSERT INTO users(tenant_id, email, password_hash, full_name, role, status) VALUES "
+                        + "(" + tenantId + ", 'owner@invite-shop.vn', 'hash', 'Owner', 'tenant_admin', 'active')");
+                adminId = count(admin, "SELECT id FROM users WHERE email = 'owner@invite-shop.vn'");
+            }
+
+            AuthService authService = context.getBean(AuthService.class);
+            var staffInvitationService = context.getBean(com.smartomni.auth.service.StaffInvitationService.class);
+            JwtTokenProvider jwt = context.getBean(JwtTokenProvider.class);
+
+            var registerReq = com.smartomni.auth.dto.RegisterRequest.builder()
+                    .email("newstaff@smartomni.vn")
+                    .password("Password123@")
+                    .fullName("New Staff")
+                    .role("MANAGER")
+                    .build();
+            AuthResponse regRes = authService.register(registerReq);
+            assertEquals("MANAGER", regRes.getUserInfo().getRole());
+            assertNull(regRes.getUserInfo().getTenantId());
+
+            var loginRes = authService.login(com.smartomni.auth.dto.LoginRequest.builder()
+                    .email("newstaff@smartomni.vn")
+                    .password("Password123@")
+                    .build());
+            assertEquals("MANAGER", loginRes.getUserInfo().getRole());
+            assertNull(loginRes.getUserInfo().getTenantId());
+            assertNull(jwt.getTenantId(loginRes.getAccessToken()));
+
+            var invitation = staffInvitationService.createInvitation(
+                    adminId,
+                    tenantId,
+                    new com.smartomni.auth.dto.CreateStaffInvitationRequest("newstaff@smartomni.vn", "MANAGER"));
+            assertEquals("PENDING", invitation.getStatus());
+            assertEquals("invite-shop", invitation.getSubdomain());
+
+            var myInvitations = staffInvitationService.listMyInvitations(regRes.getUserInfo().getId());
+            assertEquals(1, myInvitations.size());
+
+            AuthResponse accepted = staffInvitationService.acceptInvitation(
+                    regRes.getUserInfo().getId(),
+                    invitation.getId());
+            assertEquals(tenantId, accepted.getUserInfo().getTenantId());
+            assertEquals("invite-shop", accepted.getUserInfo().getSubdomain());
+            assertEquals("MANAGER", accepted.getUserInfo().getRole());
+            assertEquals(tenantId, jwt.getTenantId(accepted.getAccessToken()));
+        }
+    }
+
+    @Test
+    void v34SalesCalendarAndAiAdvisorTablesEnforceTenantRlsIsolation() throws Exception {
+        String url = newDatabase();
+        flyway(url).migrate();
+        try (Connection admin = connect(url, "postgres")) {
+            execute(admin, "INSERT INTO tenants(name,subdomain) VALUES ('Shop A','shop-a'),('Shop B','shop-b')");
+            execute(admin, "INSERT INTO sales_calendar_decisions(tenant_id,template_key,event_year,event_name,platform,start_date,end_date,decision) VALUES "
+                    + "(1,'2026-double-12',2026,'Ngày đôi 12.12','BOTH','2026-12-12','2026-12-12','JOIN'),"
+                    + "(2,'2026-double-12',2026,'Ngày đôi 12.12','BOTH','2026-12-12','2026-12-12','SKIP')");
+            execute(admin, "INSERT INTO ai_planning_configs(tenant_id,lead_time_days,safety_stock_days,moq) VALUES (1,5,2,6),(2,10,4,12)");
+            execute(admin, "INSERT INTO ai_advisor_snapshots(tenant_id,period_days) VALUES (1,7),(2,30)");
+            execute(admin, "INSERT INTO ai_conversations(tenant_id,user_id,title) VALUES (1,10,'Chat A'),(2,20,'Chat B')");
+            execute(admin, "INSERT INTO ai_messages(tenant_id,conversation_id,role,content) VALUES (1,1,'user','Hi A'),(2,2,'user','Hi B')");
+        }
+        try (Connection app = connect(url, "smartomni_app")) {
+            app.setAutoCommit(false);
+            RlsSession.set(app, "app.tenant_id", "1");
+            RlsSession.set(app, "app.user_role", "tenant_admin");
+            assertEquals(1, count(app, "SELECT count(*) FROM sales_calendar_decisions"));
+            assertEquals("JOIN", string(app, "SELECT decision FROM sales_calendar_decisions"));
+            assertEquals(1, count(app, "SELECT count(*) FROM ai_planning_configs"));
+            assertEquals(1, count(app, "SELECT count(*) FROM ai_advisor_snapshots"));
+            assertEquals(1, count(app, "SELECT count(*) FROM ai_conversations"));
+            assertEquals(1, count(app, "SELECT count(*) FROM ai_messages"));
+            assertThrows(Exception.class, () -> execute(app,
+                    "INSERT INTO ai_conversations(tenant_id,user_id,title) VALUES (2,10,'Cross tenant')"));
+            app.rollback();
         }
     }
 }

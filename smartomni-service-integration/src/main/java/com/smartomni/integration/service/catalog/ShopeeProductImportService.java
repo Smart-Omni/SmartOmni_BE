@@ -77,14 +77,20 @@ public class ShopeeProductImportService {
     public int syncWarehouses(MarketplaceConnection connection) {
         List<ShopeeWarehouseDetail> warehouses = catalog.listWarehouses(connection.getId());
         tx.executeWithoutResult(s -> {
+            List<String> seen = new java.util.ArrayList<>();
             for (ShopeeWarehouseDetail w : warehouses) {
                 if (w.warehouseId() == null || w.warehouseId().isBlank()) {
                     continue;
                 }
+                seen.add(w.warehouseId());
                 store.upsertWarehouse(connection.getId(), new CatalogMappingStore.WarehouseRow(
                         w.warehouseId(), w.name(), "NORMAL", "SELLER_WAREHOUSE", "ACTIVE",
                         false, w.city(), w.region()
                 ));
+            }
+            // Drop warehouses the platform no longer reports; an empty list is not trusted enough to wipe them all.
+            if (!seen.isEmpty()) {
+                store.deleteWarehousesNotIn(connection.getId(), seen);
             }
         });
         return warehouses.size();
@@ -116,9 +122,12 @@ public class ShopeeProductImportService {
                 List<ShopeeItemDetail> items = catalog.getItemBaseInfo(connectionId, itemIds);
                 for (ShopeeItemDetail item : items) {
                     run.productsSeen++;
-                    List<ShopeeModelDetail> models = item.hasModel()
-                            ? catalog.getModelList(connectionId, item.itemId())
-                            : List.of();
+                    List<ShopeeModelDetail> models = List.of();
+                    try {
+                        models = catalog.getModelList(connectionId, item.itemId());
+                    } catch (Exception e) {
+                        log.debug("No models for item {}: {}", item.itemId(), e.getMessage());
+                    }
 
                     MarketplaceProductDto dto = ShopeeProductMapper.toDto(item, models);
                     persistProduct(connectionId, dto, run);
@@ -179,6 +188,7 @@ public class ShopeeProductImportService {
             Long productId = null;
             boolean productCreated = false;
             int changes = 0;
+            String productUrl = "https://shopiz-kappa.vercel.app/product/" + dto.getPlatformItemId();
 
             for (Plan plan : plans) {
                 VariantDto v = plan.variant;
@@ -192,15 +202,17 @@ public class ShopeeProductImportService {
                         run.addItem(dto.getPlatformItemId(), v.getExternalSkuId(), "SKU_CONFLICT", plan.reason);
                     }
                     case UPDATE -> {
+                        initStock(plan.link.skuId(), dto, v, run);
                         store.updateLinkMeta(plan.link.id(), dto.getPlatformItemId(),
                                 v.getSellerSku() != null ? v.getSellerSku() : plan.link.sellerSku(),
-                                v.getCurrency(), dto.getPlatformStatus(), null);
+                                v.getCurrency(), dto.getPlatformStatus(), productUrl);
                         reportPrice(dto, v, priceChanges.apply(plan.link, v.getPrice(), v.getCurrency()), run);
                         changes++;
                     }
                     case LINK_EXISTING -> {
+                        initStock(plan.sku.id(), dto, v, run);
                         store.insertLink(plan.sku.id(), connectionId, dto.getPlatformItemId(), v.getExternalSkuId(),
-                                v.getSellerSku(), v.getCurrency(), dto.getPlatformStatus(), null, v.getPrice());
+                                v.getSellerSku(), v.getCurrency(), dto.getPlatformStatus(), productUrl, v.getPrice());
                         run.skusLinked++;
                         changes++;
                     }
@@ -211,12 +223,20 @@ public class ShopeeProductImportService {
                             productCreated = true;
                         }
                         long skuId = store.createSku(productId, v.getSellerSku(), v.getVariantName(), v.getPrice());
+                        initStock(skuId, dto, v, run);
                         store.insertLink(skuId, connectionId, dto.getPlatformItemId(), v.getExternalSkuId(),
-                                v.getSellerSku(), v.getCurrency(), dto.getPlatformStatus(), null, v.getPrice());
+                                v.getSellerSku(), v.getCurrency(), dto.getPlatformStatus(), productUrl, v.getPrice());
                         run.skusCreated++;
                         changes++;
                     }
                 }
+            }
+
+            if (productId == null) {
+                productId = store.findProductIdByPlatformItemId(connectionId, dto.getPlatformItemId()).orElse(null);
+            }
+            if (productId != null && dto.getImageUrls() != null && !dto.getImageUrls().isEmpty()) {
+                store.saveProductImage(productId, dto.getImageUrls().get(0));
             }
 
             if (productCreated) {
@@ -294,6 +314,33 @@ public class ShopeeProductImportService {
         } catch (JsonProcessingException e) {
             return "[]";
         }
+    }
+
+    /**
+     * Initializes the SKU balance from Shopee stock once. When Shopee does not report a usable stock value the
+     * balance is left absent (FE shows "not initialized") and the run reports {@code STOCK_MISSING}.
+     */
+    private void initStock(long skuId, MarketplaceProductDto dto, VariantDto variant, Run run) {
+        if (variant.getStock() == null || variant.getStock().isEmpty()) {
+            run.addItem(dto.getPlatformItemId(), variant.getExternalSkuId(), "STOCK_MISSING",
+                    "Shopee did not provide SKU stock");
+            return;
+        }
+        long total = 0;
+        for (MarketplaceProductDto.StockDto stock : variant.getStock()) {
+            if (stock == null || stock.getQuantity() == null || stock.getQuantity() < 0) {
+                run.addItem(dto.getPlatformItemId(), variant.getExternalSkuId(), "STOCK_MISSING",
+                        "Shopee provided incomplete SKU stock");
+                return;
+            }
+            total += stock.getQuantity();
+            if (total > Integer.MAX_VALUE) {
+                run.addItem(dto.getPlatformItemId(), variant.getExternalSkuId(), "STOCK_MISSING",
+                        "Shopee SKU stock exceeds supported range");
+                return;
+            }
+        }
+        store.initInventoryIfAbsent(skuId, (int) total);
     }
 
     private enum Action { UPDATE, LINK_EXISTING, CREATE, UNMATCHED, CONFLICT }

@@ -141,6 +141,26 @@ class TiktokConnectionServiceTest {
     }
 
     @Test
+    void mobileRedirectUsesExactAllowedUri() {
+        properties.setAllowedRedirectUris(List.of("smartomni://oauth/tiktok"));
+        var start = service.start(" smartomni://oauth/tiktok ");
+        URI url = URI.create(start.authorizationUrl());
+        String query = URLDecoder.decode(url.getRawQuery(), StandardCharsets.UTF_8);
+        assertTrue(query.contains("redirect_uri=smartomni://oauth/tiktok"));
+        assertTrue(start.authorizationUrl().contains("redirect_uri=smartomni%3A%2F%2Foauth%2Ftiktok"));
+        verify(store).prepareStart(eq(1L), eq(5L), anyString(), any());
+    }
+
+    @Test
+    void unregisteredRedirectDoesNotCreateState() {
+        properties.setAllowedRedirectUris(List.of("smartomni://oauth/tiktok"));
+        var error = assertThrows(BusinessException.class, () -> service.start("smartomni://oauth/evil"));
+        assertEquals("INVALID_REDIRECT_URI", error.getErrorCode());
+        assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, error.getHttpStatus());
+        verifyNoInteractions(store);
+    }
+
+    @Test
     void startRetriesOnceWhenTwoRequestsCreateTheConnectionRowTogether() {
         when(store.prepareStart(anyLong(), anyLong(), anyString(), any()))
                 .thenThrow(new DataIntegrityViolationException("dup")).thenReturn(77L);
@@ -209,6 +229,17 @@ class TiktokConnectionServiceTest {
     }
 
     @Test
+    void callbackFromDifferentUserCannotConsumeState() {
+        TenantContext.setCurrentUserId(6L);
+        when(store.consumeState(eq(1L), eq(6L), anyString(), any()))
+                .thenReturn(new ConsumedState(StateOutcome.INVALID, null));
+        assertEquals("TIKTOK_STATE_INVALID", assertThrows(BusinessException.class,
+                () -> service.complete(callback("code", "state-of-user-5", null))).getErrorCode());
+        verify(store, never()).link(anyLong(), anyLong(), any());
+        assertTrue(transport.sent.isEmpty());
+    }
+
+    @Test
     void sellerDenyingConsentConsumesTheStateAndStoresNothing() {
         stateIs(StateOutcome.OK);
         BusinessException e = assertThrows(BusinessException.class, () -> service.complete(callback(null, "state", "access_denied")));
@@ -245,6 +276,18 @@ class TiktokConnectionServiceTest {
     }
 
     @Test
+    void connectedCallbackAttemptsWebhookSubscription() {
+        stateIs(StateOutcome.OK);
+        when(store.link(eq(1L), eq(77L), any())).thenReturn(savedConnection(ConnectionStatus.CONNECTED));
+        var subscriptions = mock(TiktokWebhookSubscriptionService.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service, "webhookSubscription", subscriptions);
+
+        service.complete(callback("the-code", "state", null));
+
+        verify(subscriptions).ensureSubscribed(77L);
+    }
+
+    @Test
     void repeatedCallbackIsRejectedAndDoesNotRelinkOrCallTheTokenEndpointAgain() {
         stateIs(StateOutcome.OK);
         when(store.link(eq(1L), eq(77L), any())).thenReturn(savedConnection(ConnectionStatus.CONNECTED));
@@ -277,14 +320,60 @@ class TiktokConnectionServiceTest {
     }
 
     @Test
-    void whenScopesAreRequiredButTheResponseDoesNotListAnyItFailsClosed() {
+    void whenTheTokenResponseDoesNotSayWhichScopesWereGrantedTheCheckIsSkipped() {
+        // The simulator never returns granted_scopes: unknown is not "none". A real missing scope surfaces as
+        // TikTok's 403, mapped to TIKTOK_SCOPE_MISSING.
         properties.setRequiredScopes(List.of("orders.read"));
+        stateIs(StateOutcome.OK);
+        when(store.link(eq(1L), eq(77L), any())).thenReturn(savedConnection(ConnectionStatus.CONNECTED));
+        service.complete(callback("c", "s", null));
+        ArgumentCaptor<TiktokConnectionStore.LinkRequest> link = ArgumentCaptor.forClass(TiktokConnectionStore.LinkRequest.class);
+        verify(store).link(eq(1L), eq(77L), link.capture());
+        assertEquals(ConnectionStatus.CONNECTED, link.getValue().status());
+        assertNull(link.getValue().grantedScopes());
+        verifyNoInteractions(notifier);
+    }
+
+    @Test
+    void connectionDtoReportsUnknownScopesAsNull() {
+        MarketplaceConnection unknown = savedConnection(ConnectionStatus.CONNECTED);
+        unknown.setGrantedScopes(null);
+        assertNull(com.smartomni.integration.dto.tiktok.TiktokConnectionDto.from(unknown).grantedScopes());
+        unknown.setGrantedScopes("a b");
+        assertEquals(List.of("a", "b"), com.smartomni.integration.dto.tiktok.TiktokConnectionDto.from(unknown).grantedScopes());
+    }
+
+    @Test
+    void anExplicitlyEmptyGrantStillFailsClosed() {
+        properties.setRequiredScopes(List.of("orders.read"));
+        setTransport(new FakeTransport(s -> s.uri().getPath().startsWith("/api/v2/token")
+                ? FakeTransport.ok(String.format(TOKEN_JSON, ",\"granted_scopes\":[]")) : FakeTransport.ok(ONE_SHOP)));
         stateIs(StateOutcome.OK);
         when(store.link(eq(1L), eq(77L), any())).thenReturn(savedConnection(ConnectionStatus.MISSING_SCOPE));
         service.complete(callback("c", "s", null));
         ArgumentCaptor<TiktokConnectionStore.LinkRequest> link = ArgumentCaptor.forClass(TiktokConnectionStore.LinkRequest.class);
         verify(store).link(eq(1L), eq(77L), link.capture());
         assertEquals(ConnectionStatus.MISSING_SCOPE, link.getValue().status());
+    }
+
+    @Test
+    void freeTenantWhoseOnlyConnectionIsItsOwnRejectedTiktokShopCanReauthorize() {
+        TenantContext.setSubscriptionPlan("FREE");
+        // the REFRESH_REJECTED TikTok connection is excluded from the count; no other platform is connected
+        when(store.countActiveConnectionsExcluding(1L, MarketplaceConnection.Platform.TIKTOK_SHOP)).thenReturn(0L);
+
+        assertNotNull(service.start().authorizationUrl());
+
+        verify(store, never()).countActiveConnections(any());
+    }
+
+    @Test
+    void freeTenantWithAShopeeConnectionIsStillBlocked() {
+        TenantContext.setSubscriptionPlan("FREE");
+        when(store.countActiveConnectionsExcluding(1L, MarketplaceConnection.Platform.TIKTOK_SHOP)).thenReturn(1L);
+
+        assertThrows(com.smartomni.common.exception.FeatureNotAvailableException.class, () -> service.start());
+        verify(store, never()).prepareStart(any(), any(), anyString(), any());
     }
 
     @Test

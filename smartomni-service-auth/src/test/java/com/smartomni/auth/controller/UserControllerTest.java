@@ -9,6 +9,7 @@ import com.smartomni.common.exception.GlobalExceptionHandler;
 import com.smartomni.common.security.JwtTokenProvider;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -20,6 +21,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -46,13 +48,37 @@ class UserControllerTest {
     private StringRedisTemplate stringRedisTemplate;
 
     @MockBean
+    private org.springframework.data.redis.core.ValueOperations<String, String> values;
+
+    @BeforeEach
+    void allowActiveMockUser() {
+        org.mockito.Mockito.lenient().when(jwtTokenProvider.getTokenVersion(org.mockito.ArgumentMatchers.anyString())).thenReturn(0L);
+        org.mockito.Mockito.lenient().when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        org.mockito.Mockito.lenient().when(values.get(org.mockito.ArgumentMatchers.anyString())).thenReturn("ACTIVE:0");
+    }
+
+    @MockBean
     private org.springframework.data.jpa.mapping.JpaMetamodelMappingContext jpaMetamodelMappingContext;
+
+    @Test
+    void tenantAdminCanListUsers() throws Exception {
+        String token = "tenant-admin-token";
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(org.mockito.Mockito.mock(io.jsonwebtoken.Claims.class));
+        when(jwtTokenProvider.getUserId(token)).thenReturn(7L);
+        when(jwtTokenProvider.getRole(token)).thenReturn("TENANT_ADMIN");
+
+        mockMvc.perform(get("/api/v1/users")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk());
+        verify(userService).listUsers(7L, "TENANT_ADMIN", null, null, null,
+                0, 10, "createdAt", "desc");
+    }
 
     @Test
     @DisplayName("GET /api/v1/users/me thành công khi có Bearer token hợp lệ")
     void testGetCurrentUser_Success() throws Exception {
         String token = "valid-profile-token";
-        when(jwtTokenProvider.validateToken(token)).thenReturn(true);
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(org.mockito.Mockito.mock(io.jsonwebtoken.Claims.class));
         when(jwtTokenProvider.getUserId(token)).thenReturn(1L);
         when(jwtTokenProvider.getRole(token)).thenReturn("ADMIN");
 
@@ -80,17 +106,19 @@ class UserControllerTest {
     }
 
     @Test
-    @DisplayName("GET /api/v1/users/me bị từ chối (403 Forbidden) khi không có Bearer token")
+    @DisplayName("GET /api/v1/users/me trả 401 UNAUTHORIZED khi không có Bearer token")
     void testGetCurrentUser_Unauthenticated() throws Exception {
         mockMvc.perform(get("/api/v1/users/me"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.success").value(false))
+                .andExpect(jsonPath("$.code").value("UNAUTHORIZED"));
     }
 
     @Test
     @DisplayName("PUT /api/v1/users/me cập nhật profile thành công khi có Bearer token")
     void testUpdateProfile_Success() throws Exception {
         String token = "valid-profile-token";
-        when(jwtTokenProvider.validateToken(token)).thenReturn(true);
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(org.mockito.Mockito.mock(io.jsonwebtoken.Claims.class));
         when(jwtTokenProvider.getUserId(token)).thenReturn(1L);
         when(jwtTokenProvider.getRole(token)).thenReturn("ADMIN");
 
@@ -125,7 +153,7 @@ class UserControllerTest {
     @DisplayName("PATCH /api/v1/users/me cập nhật một phần profile thành công")
     void testPatchProfile_Success() throws Exception {
         String token = "valid-profile-token";
-        when(jwtTokenProvider.validateToken(token)).thenReturn(true);
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(org.mockito.Mockito.mock(io.jsonwebtoken.Claims.class));
         when(jwtTokenProvider.getUserId(token)).thenReturn(1L);
         when(jwtTokenProvider.getRole(token)).thenReturn("ADMIN");
 

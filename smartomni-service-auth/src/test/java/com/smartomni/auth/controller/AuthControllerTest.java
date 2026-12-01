@@ -10,6 +10,7 @@ import com.smartomni.common.exception.GlobalExceptionHandler;
 import com.smartomni.common.security.JwtTokenProvider;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
@@ -42,6 +43,16 @@ class AuthControllerTest {
 
     @MockBean
     private org.springframework.data.redis.core.StringRedisTemplate stringRedisTemplate;
+
+    @MockBean
+    private org.springframework.data.redis.core.ValueOperations<String, String> values;
+
+    @BeforeEach
+    void allowActiveMockUser() {
+        org.mockito.Mockito.lenient().when(jwtTokenProvider.getTokenVersion(org.mockito.ArgumentMatchers.anyString())).thenReturn(0L);
+        org.mockito.Mockito.lenient().when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        org.mockito.Mockito.lenient().when(values.get(org.mockito.ArgumentMatchers.anyString())).thenReturn("ACTIVE:0");
+    }
 
     @MockBean
     private org.springframework.data.jpa.mapping.JpaMetamodelMappingContext jpaMetamodelMappingContext;
@@ -129,9 +140,19 @@ class AuthControllerTest {
     }
 
     @Test
-    @DisplayName("POST /api/v1/auth/internal/tenants/{tenantId}/evict trả về HTTP 200")
+    @DisplayName("POST /internal/auth/tenants/{tenantId}/evict trả về HTTP 200 cho SUPER_ADMIN và 401 khi không có token")
     void testEvictTenantSessions_Success() throws Exception {
-        mockMvc.perform(post("/api/v1/auth/internal/tenants/100/evict"))
+        mockMvc.perform(post("/internal/auth/tenants/100/evict"))
+                .andExpect(status().isUnauthorized());
+
+        String token = "super-admin-token";
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(org.mockito.Mockito.mock(io.jsonwebtoken.Claims.class));
+        when(jwtTokenProvider.getUserId(token)).thenReturn(1L);
+        when(jwtTokenProvider.getRole(token)).thenReturn("SUPER_ADMIN");
+        when(jwtTokenProvider.getTenantId(token)).thenReturn(null);
+
+        mockMvc.perform(post("/internal/auth/tenants/100/evict")
+                        .header("Authorization", "Bearer " + token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.message").value("Đã thu hồi toàn bộ phiên của Tenant 100"));
@@ -225,7 +246,7 @@ class AuthControllerTest {
     @DisplayName("POST /api/v1/auth/change-password thành công khi đã xác thực Bearer token")
     void testChangePassword_Success() throws Exception {
         String token = "valid-user-token";
-        when(jwtTokenProvider.validateToken(token)).thenReturn(true);
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(org.mockito.Mockito.mock(io.jsonwebtoken.Claims.class));
         when(jwtTokenProvider.getUserId(token)).thenReturn(1L);
         when(jwtTokenProvider.getRole(token)).thenReturn("CUSTOMER");
 

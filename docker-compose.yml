@@ -1,8 +1,14 @@
 x-database-environment: &database-environment
   DB_URL: jdbc:postgresql://postgres:5432/smartomni
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/smartomni
   DB_APP_PASSWORD: ${DB_APP_PASSWORD:?Set DB_APP_PASSWORD in .env}
   DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:?Set DB_MIGRATION_PASSWORD in .env}
   JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+  BASE_DOMAIN: ${BASE_DOMAIN:-smartomni.vn}
+  SMARTOMNI_TENANT_BASE_DOMAIN: ${BASE_DOMAIN:-smartomni.vn}
+  SPRING_DATA_REDIS_HOST: redis
+  REDIS_HOST: redis
+  SPRING_RABBITMQ_HOST: rabbitmq
 
 # =====================================================================
 # SMARTOMNI - MONO-REPO: 1 file docker-compose chay TOAN BO he thong
@@ -36,6 +42,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    networks:
+      - smartomni-net
 
   redis:
     image: redis:7-alpine
@@ -43,6 +51,8 @@ services:
     restart: unless-stopped
     ports:
       - "6379:6379"
+    networks:
+      - smartomni-net
 
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
@@ -59,26 +69,46 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+    networks:
+      - smartomni-net
+
+  dns:
+    image: jpillora/dnsmasq:latest
+    container_name: smartomni-dns
+    restart: unless-stopped
+    volumes:
+      - ./dns/dnsmasq.conf:/etc/dnsmasq.conf:ro
+    cap_add:
+      - NET_ADMIN
+    networks:
+      smartomni-net:
+        ipv4_address: 172.28.0.53
 
   # ---------------------- APPLICATION SERVICES ----------------------
   gateway:
-    image: nginx:stable-alpine
+    image: nginx:alpine
     container_name: smartomni-gateway
-    ports: ["8080:8080"]
+    restart: unless-stopped
+    ports: ["80:80"]
     volumes:
-      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
-    depends_on: [auth-service, tenant-service, catalog-service, inventory-service, order-service, integration-service, ai-service]
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+    dns: [172.28.0.53]
+    depends_on: [dns, auth-service, tenant-service, catalog-service, inventory-service, order-service, integration-service, ai-service]
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/health"]
       interval: 10s
       timeout: 3s
       retries: 5
+    networks:
+      smartomni-net:
+        ipv4_address: 172.28.0.10
 
   jobs-service:
     build:
       context: .
       dockerfile: smartomni-jobs/Dockerfile
     container_name: smartomni-jobs-service
+    dns: [172.28.0.53]
     depends_on:
       order-service:
         condition: service_started
@@ -88,9 +118,15 @@ services:
         condition: service_started
     environment:
       INTERNAL_JOB_TOKEN: ${INTERNAL_JOB_TOKEN:?Set INTERNAL_JOB_TOKEN in .env}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/smartomni
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_RABBITMQ_HOST: rabbitmq
       ORDER_JOB_URL: http://order-service:8085/internal/jobs/poll-orders
       INTEGRATION_JOB_URL: http://integration-service:8086/internal/jobs/sync-prices
       INVENTORY_JOB_URL: http://inventory-service:8084/internal/jobs/publish-outbox
+      LOYALTY_JOB_URL: http://order-service:8085/internal/jobs/award-loyalty-points
+    networks:
+      - smartomni-net
 
   auth-service:
     build:
@@ -98,11 +134,18 @@ services:
       dockerfile: smartomni-service-auth/Dockerfile
     container_name: smartomni-auth-service
     expose: ["8081"]
+    dns: [172.28.0.53]
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
     environment:
       <<: *database-environment
+      SMARTOMNI_AUTH_RESET_PASSWORD_URL: ${SMARTOMNI_AUTH_RESET_PASSWORD_URL:-https://smartomni.vn/reset-password?token=}
+      SMARTOMNI_MAIL_FROM: ${SMARTOMNI_MAIL_FROM:-noreply@smartomni.vn}
+    networks:
+      - smartomni-net
 
   tenant-service:
     build:
@@ -110,12 +153,25 @@ services:
       dockerfile: smartomni-service-tenant/Dockerfile
     container_name: smartomni-tenant-service
     expose: ["8082"]
+    dns: [172.28.0.53]
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_started
     environment:
       <<: *database-environment
-      SPRING_DATA_REDIS_HOST: redis
+      AUTH_SERVICE_URL: http://auth-service:8081
+      APP_DOMAIN_PATTERN: ${APP_DOMAIN_PATTERN:-https://{slug}.smartomni.vn}
+      SEPAY_ENABLED: ${SEPAY_ENABLED:-true}
+      SEPAY_ACCOUNT_NUMBER: ${SEPAY_ACCOUNT_NUMBER:-0000000001}
+      SEPAY_BANK_ID: ${SEPAY_BANK_ID:-MBBank}
+      SEPAY_ACCOUNT_HOLDER: ${SEPAY_ACCOUNT_HOLDER:-HO KINH DOANH SmartOmni}
+      SEPAY_WEBHOOK_SECRET: ${SEPAY_WEBHOOK_SECRET:-test_sepay_secret_key_123}
+      SEPAY_PRO_PRICE: ${SEPAY_PRO_PRICE:-499000.00}
+      SEPAY_QR_TEMPLATE: ${SEPAY_QR_TEMPLATE:-compact}
+    networks:
+      - smartomni-net
 
   catalog-service:
     build:
@@ -123,12 +179,16 @@ services:
       dockerfile: smartomni-service-catalog/Dockerfile
     container_name: smartomni-catalog-service
     expose: ["8083"]
+    dns: [172.28.0.53]
     depends_on:
       postgres:
         condition: service_healthy
     environment:
       <<: *database-environment
       SMARTOMNI_SERVICES_TENANT-URL: http://tenant-service:8082
+      TIKTOK_PRODUCT_URL_TEMPLATE: ${TIKTOK_PRODUCT_URL_TEMPLATE:-}
+    networks:
+      - smartomni-net
 
   inventory-service:
     build:
@@ -136,6 +196,7 @@ services:
       dockerfile: smartomni-service-inventory/Dockerfile
     container_name: smartomni-inventory-service
     expose: ["8084"]
+    dns: [172.28.0.53]
     depends_on:
       postgres:
         condition: service_healthy
@@ -145,6 +206,9 @@ services:
       <<: *database-environment
       SPRING_DATA_REDIS_HOST: redis
       SMARTOMNI_JOBS_TOKEN: ${INTERNAL_JOB_TOKEN:?Set INTERNAL_JOB_TOKEN in .env}
+      SMARTOMNI_SERVICES_INTEGRATION_URL: http://integration-service:8086
+    networks:
+      - smartomni-net
 
   order-service:
     build:
@@ -152,6 +216,7 @@ services:
       dockerfile: smartomni-service-order/Dockerfile
     container_name: smartomni-order-service
     expose: ["8085"]
+    dns: [172.28.0.53]
     depends_on:
       postgres:
         condition: service_healthy
@@ -162,7 +227,10 @@ services:
       SPRING_RABBITMQ_HOST: rabbitmq
       RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD in .env}
       SMARTOMNI_SERVICES_INVENTORY-URL: http://inventory-service:8084
+      SMARTOMNI_SERVICES_INTEGRATION-URL: http://integration-service:8086
       SMARTOMNI_JOBS_TOKEN: ${INTERNAL_JOB_TOKEN:?Set INTERNAL_JOB_TOKEN in .env}
+    networks:
+      - smartomni-net
 
   integration-service:
     build:
@@ -170,6 +238,7 @@ services:
       dockerfile: smartomni-service-integration/Dockerfile
     container_name: smartomni-integration-service
     expose: ["8086"]
+    dns: [172.28.0.53]
     depends_on:
       postgres:
         condition: service_healthy
@@ -186,6 +255,20 @@ services:
       SHOPEE_BASE_URL: ${SHOPEE_BASE_URL:-https://shopee-simulator.onrender.com}
       SHOPEE_AUTHORIZATION_URL: ${SHOPEE_AUTHORIZATION_URL:-https://shopee-simulator.onrender.com/api/v2/shop/auth_partner}
       SHOPEE_REDIRECT_URI: ${SHOPEE_REDIRECT_URI:-http://localhost:5174/merchant/channels/shopee/callback}
+      SHOPEE_ALLOWED_REDIRECT_DOMAINS: ${SHOPEE_ALLOWED_REDIRECT_DOMAINS:-${BASE_DOMAIN:-smartomni.vn}}
+      TIKTOK_APP_KEY: ${TIKTOK_APP_KEY:-}
+      TIKTOK_APP_SECRET: ${TIKTOK_APP_SECRET:-}
+      TIKTOK_AUTHORIZATION_URL: ${TIKTOK_AUTHORIZATION_URL:-}
+      TIKTOK_TOKEN_BASE_URL: ${TIKTOK_TOKEN_BASE_URL:-https://auth.tiktok-shops.com}
+      TIKTOK_OPEN_API_BASE_URL: ${TIKTOK_OPEN_API_BASE_URL:-https://open-api.tiktokglobalshop.com}
+      TIKTOK_WEBHOOK_URL: ${TIKTOK_WEBHOOK_URL:-}
+      SMARTOMNI_SERVICES_ORDER-URL: http://order-service:8085
+      TIKTOK_INVENTORY_WEBHOOK_URL: ${TIKTOK_INVENTORY_WEBHOOK_URL:-}
+      TIKTOK_REDIRECT_URI: ${TIKTOK_REDIRECT_URI:-http://localhost:5174/merchant/channels/tiktok-shop/callback}
+      TIKTOK_ALLOWED_REDIRECT_URIS: ${TIKTOK_ALLOWED_REDIRECT_URIS:-smartomni://oauth/tiktok,http://127.0.0.1:5174/merchant/channels/tiktok-shop/callback}
+      TIKTOK_PRODUCT_URL_TEMPLATE: ${TIKTOK_PRODUCT_URL_TEMPLATE:-}
+    networks:
+      - smartomni-net
 
   ai-service:
     build:
@@ -193,6 +276,7 @@ services:
       dockerfile: smartomni-service-ai/Dockerfile
     container_name: smartomni-ai-service
     expose: ["8087"]
+    dns: [172.28.0.53]
     depends_on:
       postgres:
         condition: service_healthy
@@ -202,6 +286,20 @@ services:
       <<: *database-environment
       SPRING_DATA_REDIS_HOST: redis
       PYTHON_AI_BASE_URL: ${PYTHON_AI_BASE_URL:-http://host.docker.internal:8000}
+      SMARTOMNI_SERVICES_INTEGRATION_URL: http://integration-service:8086
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_BASE_URL: ${GEMINI_BASE_URL:-https://generativelanguage.googleapis.com}
+    networks:
+      - smartomni-net
+
+networks:
+  smartomni-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/16
+          ip_range: 172.28.1.0/24
 
 volumes:
   pgdata:

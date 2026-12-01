@@ -1,5 +1,6 @@
 package com.smartomni.auth.service.impl;
 
+import com.smartomni.auth.dto.AdminUpdateUserRequest;
 import com.smartomni.auth.dto.AssignRolesRequest;
 import com.smartomni.auth.dto.CreateUserRequest;
 import com.smartomni.auth.dto.UpdateUserStatusRequest;
@@ -18,7 +19,6 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 
 import java.util.Collections;
 import java.util.Optional;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -35,6 +35,9 @@ class UserServiceImplTest {
 
     @Mock
     private StringRedisTemplate stringRedisTemplate;
+
+    @Mock
+    private org.springframework.data.redis.core.ValueOperations<String, String> values;
 
     @Mock
     private EntityManager entityManager;
@@ -62,6 +65,7 @@ class UserServiceImplTest {
                 .build();
         target.setId(2L);
         target.setTenantId(100L);
+        lenient().when(stringRedisTemplate.opsForValue()).thenReturn(values);
     }
 
     @Test
@@ -104,18 +108,18 @@ class UserServiceImplTest {
         UpdateUserStatusRequest statusReq = new UpdateUserStatusRequest();
         statusReq.setStatus(User.UserStatus.DISABLED.name());
         when(userRepository.findById(caller.getId())).thenReturn(Optional.of(caller));
-        when(userRepository.findById(target.getId())).thenReturn(Optional.of(target));
+        when(userRepository.findByIdForUpdate(target.getId())).thenReturn(Optional.of(target));
         when(userRepository.save(any(User.class))).thenAnswer(i -> i.getArgument(0));
-        // Mock Redis keys
-        Set<String> keys = Collections.singleton("auth:user_refresh:" + target.getId() + ":someToken");
-        when(stringRedisTemplate.keys(anyString())).thenReturn(keys);
-        when(stringRedisTemplate.delete(anyCollection())).thenReturn(1L);
+        when(values.get("auth:user_refresh:2")).thenReturn("someToken");
 
         var resp = userService.updateUserStatus(caller.getId(), caller.getRole().name(), target.getId(), statusReq);
         assertEquals(User.UserStatus.DISABLED.name(), resp.getStatus());
+        assertEquals(1L, target.getTokenVersion());
+        verify(values).set("auth:user_access:2", "DISABLED:1");
         // Verify revocation
-        verify(stringRedisTemplate).keys(eq(AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + target.getId() + "*"));
-        verify(stringRedisTemplate).delete(eq(keys));
+        verify(stringRedisTemplate).delete("auth:refresh_token:someToken");
+        verify(stringRedisTemplate).delete("auth:user_refresh:2");
+        verify(stringRedisTemplate, never()).keys(anyString());
     }
 
     @Test
@@ -123,15 +127,16 @@ class UserServiceImplTest {
         AssignRolesRequest req = new AssignRolesRequest();
         req.setRoles(Collections.singletonList(User.UserRole.MANAGER.name()));
         when(userRepository.findById(caller.getId())).thenReturn(Optional.of(caller));
-        when(userRepository.findById(target.getId())).thenReturn(Optional.of(target));
+        when(userRepository.findByIdForUpdate(target.getId())).thenReturn(Optional.of(target));
         when(userRepository.save(any(User.class))).thenAnswer(i -> i.getArgument(0));
-        Set<String> keys = Collections.singleton("auth:user_refresh:" + target.getId() + ":token");
-        when(stringRedisTemplate.keys(anyString())).thenReturn(keys);
-        when(stringRedisTemplate.delete(anyCollection())).thenReturn(1L);
+        when(values.get("auth:user_refresh:2")).thenReturn("token");
         var resp = userService.assignRoles(caller.getId(), caller.getRole().name(), target.getId(), req);
         assertEquals(User.UserRole.MANAGER.name(), resp.getRole());
-        verify(stringRedisTemplate).keys(eq(AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + target.getId() + "*"));
-        verify(stringRedisTemplate).delete(eq(keys));
+        assertEquals(1L, target.getTokenVersion());
+        verify(values).set("auth:user_access:2", "ACTIVE:1");
+        verify(stringRedisTemplate).delete("auth:refresh_token:token");
+        verify(stringRedisTemplate).delete("auth:user_refresh:2");
+        verify(stringRedisTemplate, never()).keys(anyString());
     }
 
     @Test
@@ -139,7 +144,7 @@ class UserServiceImplTest {
         AssignRolesRequest req = new AssignRolesRequest();
         req.setRoles(Collections.singletonList("INVALID_ROLE"));
         when(userRepository.findById(caller.getId())).thenReturn(Optional.of(caller));
-        when(userRepository.findById(target.getId())).thenReturn(Optional.of(target));
+        when(userRepository.findByIdForUpdate(target.getId())).thenReturn(Optional.of(target));
         assertThrows(BusinessException.class, () ->
                 userService.assignRoles(caller.getId(), caller.getRole().name(), target.getId(), req));
     }
@@ -151,6 +156,7 @@ class UserServiceImplTest {
         req.setRoles(Collections.singletonList(User.UserRole.CUSTOMER.name()));
         // caller and target same
         when(userRepository.findById(caller.getId())).thenReturn(Optional.of(caller));
+        when(userRepository.findByIdForUpdate(caller.getId())).thenReturn(Optional.of(caller));
         assertThrows(BusinessException.class, () ->
                 userService.assignRoles(caller.getId(), caller.getRole().name(), caller.getId(), req));
     }
@@ -169,8 +175,49 @@ class UserServiceImplTest {
         AssignRolesRequest req = new AssignRolesRequest();
         req.setRoles(Collections.singletonList(User.UserRole.MANAGER.name()));
         when(userRepository.findById(caller.getId())).thenReturn(Optional.of(caller));
-        when(userRepository.findById(otherTarget.getId())).thenReturn(Optional.of(otherTarget));
+        when(userRepository.findByIdForUpdate(otherTarget.getId())).thenReturn(Optional.of(otherTarget));
         assertThrows(BusinessException.class, () ->
                 userService.assignRoles(caller.getId(), caller.getRole().name(), otherTarget.getId(), req));
+    }
+
+    @Test
+    void removedStaffRoleIsRejectedWithInvalidRoleEverywhere() {
+        lenient().when(userRepository.findById(caller.getId())).thenReturn(Optional.of(caller));
+        lenient().when(userRepository.findById(target.getId())).thenReturn(Optional.of(target));
+        lenient().when(userRepository.findByIdForUpdate(target.getId())).thenReturn(Optional.of(target));
+
+        CreateUserRequest create = new CreateUserRequest();
+        create.setEmail("m@example.com");
+        create.setRole("STAFF");
+        AdminUpdateUserRequest update = new AdminUpdateUserRequest();
+        update.setRole("STAFF");
+        AssignRolesRequest assign = new AssignRolesRequest();
+        assign.setRoles(Collections.singletonList("STAFF"));
+
+        assertInvalidRole(() -> userService.createUser(caller.getId(), "ADMIN", create));
+        assertInvalidRole(() -> userService.adminUpdateUser(caller.getId(), "ADMIN", target.getId(), update));
+        assertInvalidRole(() -> userService.assignRoles(caller.getId(), "ADMIN", target.getId(), assign));
+        assertInvalidRole(() -> userService.listUsers(caller.getId(), "SUPER_ADMIN", null, null, "STAFF", 0, 10, null, null));
+
+        verify(userRepository, never()).save(any(User.class));
+        verify(userRepository, never()).searchUsers(any(), any(), any(), any(), any());
+        assertEquals(User.UserRole.MANAGER, target.getRole());
+    }
+
+    @Test
+    void listUsersFiltersByManagerRole() {
+        when(userRepository.searchUsers(isNull(), isNull(), isNull(), eq("MANAGER"), any()))
+                .thenReturn(org.springframework.data.domain.Page.empty());
+
+        var page = userService.listUsers(caller.getId(), "SUPER_ADMIN", null, null, "manager", 0, 10, null, null);
+
+        assertEquals(0, page.getContent().size());
+        verify(userRepository).searchUsers(isNull(), isNull(), isNull(), eq("MANAGER"), any());
+    }
+
+    private static void assertInvalidRole(org.junit.jupiter.api.function.Executable call) {
+        BusinessException error = assertThrows(BusinessException.class, call);
+        assertEquals("INVALID_ROLE", error.getErrorCode());
+        assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, error.getHttpStatus());
     }
 }

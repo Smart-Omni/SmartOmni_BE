@@ -2,40 +2,63 @@ package com.smartomni.tenant.service.impl;
 
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.common.exception.ResourceNotFoundException;
+import com.smartomni.common.persistence.RlsSession;
 import com.smartomni.common.tenant.TenantContext;
 import com.smartomni.common.tenant.TenantProperties;
+import com.smartomni.tenant.client.AuthInternalClient;
 import com.smartomni.tenant.dto.PublicTenantStorefrontResponse;
 import com.smartomni.tenant.dto.StorefrontConfigRequest;
 import com.smartomni.tenant.dto.SubdomainCheckResponse;
+import com.smartomni.tenant.dto.TenantAdminSummaryResponse;
 import com.smartomni.tenant.dto.TenantOnboardingRequest;
 import com.smartomni.tenant.dto.TenantProfileResponse;
 import com.smartomni.tenant.entity.PlanFeatureFlag;
+import com.smartomni.tenant.entity.ResourceUsage;
 import com.smartomni.tenant.entity.SubscriptionPlan;
 import com.smartomni.tenant.entity.Tenant;
 import com.smartomni.tenant.entity.TenantUser;
 import com.smartomni.tenant.repository.PlanFeatureFlagRepository;
+import com.smartomni.tenant.repository.ResourceUsageRepository;
 import com.smartomni.tenant.repository.SubscriptionPlanRepository;
 import com.smartomni.tenant.repository.TenantRepository;
 import com.smartomni.tenant.repository.UserRepository;
 import com.smartomni.tenant.service.TenantService;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
+import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 /**
  * Implementation of TenantService (TEN-01.1, UC-17, UC-19, UC-25).
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class TenantServiceImpl implements TenantService {
@@ -47,6 +70,18 @@ public class TenantServiceImpl implements TenantService {
     private final PasswordEncoder passwordEncoder;
     private final org.springframework.data.redis.core.StringRedisTemplate stringRedisTemplate;
     private final TenantProperties tenantProperties;
+
+    @Autowired(required = false)
+    private ResourceUsageRepository resourceUsageRepository;
+
+    @Autowired(required = false)
+    private AuthInternalClient authInternalClient;
+
+    @PersistenceContext
+    private EntityManager entityManager;
+
+    @Value("${app.domain-pattern:https://{slug}.smartomni.vn}")
+    private String domainPattern = "https://{slug}.smartomni.vn";
 
     // In-memory persistent cache for tenant storefront configurations
     private final Map<Long, StorefrontConfigRequest> storefrontConfigMap = new ConcurrentHashMap<>();
@@ -113,16 +148,24 @@ public class TenantServiceImpl implements TenantService {
     @Override
     @Transactional
     public TenantProfileResponse onboardTenant(TenantOnboardingRequest request) {
+        // /api/v1/tenants/onboarding nằm trong PublicEndpointPaths (bỏ qua TenantFilter)
+        // nên cần thiết lập tạm thời RLS context super_admin bên trong transaction.
+        setRlsContext("app.user_role", "super_admin");
+
         String rawRole = request.getRoleChoice();
         String roleChoice = (rawRole != null && !rawRole.isBlank()) ? rawRole.trim().toUpperCase() : "TENANT_ADMIN";
         if (roleChoice.startsWith("ROLE_")) {
             roleChoice = roleChoice.substring(5);
         }
 
-        boolean isStaff = "STAFF".equals(roleChoice) || "MANAGER".equals(roleChoice);
+        if (!"MANAGER".equals(roleChoice) && !"TENANT_ADMIN".equals(roleChoice)) {
+            throw new BusinessException("Role không hợp lệ. Chỉ cho phép MANAGER hoặc TENANT_ADMIN",
+                    HttpStatus.BAD_REQUEST, "INVALID_ROLE");
+        }
+        boolean isStaff = "MANAGER".equals(roleChoice);
 
         if (isStaff) {
-            // Luồng Onboarding cho STAFF: kiểm tra Tenant đã tồn tại và liên kết tài khoản Staff vào Tenant đó ở trạng thái chờ kích hoạt / gán quyền
+            // Luồng Onboarding cho MANAGER: kiểm tra Tenant đã tồn tại và liên kết tài khoản Staff vào Tenant đó ở trạng thái chờ kích hoạt / gán quyền
             if (request.getSubdomain() == null || request.getSubdomain().trim().isEmpty()) {
                 throw new BusinessException("Subdomain không được để trống", HttpStatus.BAD_REQUEST, "INVALID_INPUT");
             }
@@ -192,25 +235,13 @@ public class TenantServiceImpl implements TenantService {
         boolean isPro = "PRO".equals(planTypeStr);
         String normalizedPlanName = isPro ? "PRO" : "FREE";
 
-        // Resolve or create SaaS Subscription Plan
+        // Đọc gói dịch vụ đã được seed sẵn từ DB (V18 migration), không tự ý INSERT vào subscription_plans
         SubscriptionPlan plan = subscriptionPlanRepository.findByName(normalizedPlanName)
                 .or(() -> subscriptionPlanRepository.findByName(isPro ? "Pro" : "Free"))
-                .orElseGet(() -> {
-                    SubscriptionPlan newPlan = new SubscriptionPlan();
-                    newPlan.setName(normalizedPlanName);
-                    if (isPro) {
-                        newPlan.setPrice(new BigDecimal("499000.00"));
-                        newPlan.setMaxMarketplaceConnections(Integer.MAX_VALUE);
-                        newPlan.setMaxSkus(Integer.MAX_VALUE);
-                        newPlan.setStorageLimitMb(10240);
-                    } else {
-                        newPlan.setPrice(BigDecimal.ZERO);
-                        newPlan.setMaxMarketplaceConnections(1);
-                        newPlan.setMaxSkus(100);
-                        newPlan.setStorageLimitMb(1024);
-                    }
-                    return subscriptionPlanRepository.save(newPlan);
-                });
+                .orElseThrow(() -> new BusinessException(
+                        "Gói dịch vụ " + normalizedPlanName + " chưa được khởi tạo trong hệ thống",
+                        HttpStatus.INTERNAL_SERVER_ERROR,
+                        "SUBSCRIPTION_PLAN_NOT_FOUND"));
 
         // Set Plan Feature Flags: AI Features enabled for PRO, disabled for FREE
         featureFlagRepository.findByPlanIdAndFeatureKey(plan.getId(), "ai_features")
@@ -324,6 +355,110 @@ public class TenantServiceImpl implements TenantService {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public Page<TenantAdminSummaryResponse> searchTenantsForAdmin(String keyword, String status, Long planId, Pageable pageable) {
+        Tenant.TenantStatus statusFilter = parseTenantStatus(status);
+        String trimmedKeyword = (keyword != null && !keyword.isBlank()) ? keyword.trim().toLowerCase(Locale.ROOT) : null;
+
+        Specification<Tenant> spec = (root, query, cb) -> {
+            List<Predicate> predicates = new ArrayList<>();
+            if (trimmedKeyword != null) {
+                String pattern = "%" + trimmedKeyword + "%";
+                predicates.add(cb.or(
+                        cb.like(cb.lower(root.get("name")), pattern),
+                        cb.like(cb.lower(root.get("subdomain")), pattern)
+                ));
+            }
+            if (statusFilter != null) {
+                predicates.add(cb.equal(root.get("status"), statusFilter));
+            }
+            if (planId != null) {
+                predicates.add(cb.equal(root.get("planId"), planId));
+            }
+            return cb.and(predicates.toArray(new Predicate[0]));
+        };
+
+        Page<Tenant> tenantPage = tenantRepository.findAll(spec, pageable);
+        List<Tenant> tenants = tenantPage.getContent();
+        if (tenants.isEmpty()) {
+            return new PageImpl<>(Collections.emptyList(), pageable, tenantPage.getTotalElements());
+        }
+
+        List<Long> tenantIds = tenants.stream().map(Tenant::getId).filter(Objects::nonNull).toList();
+        Set<Long> planIds = tenants.stream().map(Tenant::getPlanId).filter(Objects::nonNull).collect(Collectors.toSet());
+
+        Map<Long, String> planNameMap = planIds.isEmpty()
+                ? Collections.emptyMap()
+                : subscriptionPlanRepository.findAllById(planIds).stream()
+                .collect(Collectors.toMap(SubscriptionPlan::getId, SubscriptionPlan::getName, (a, b) -> a));
+
+        Map<Long, ResourceUsage> usageMap = (resourceUsageRepository == null || tenantIds.isEmpty())
+                ? Collections.emptyMap()
+                : resourceUsageRepository.findByTenantIdIn(tenantIds).stream()
+                .collect(Collectors.toMap(ResourceUsage::getTenantId, Function.identity(), (a, b) -> a));
+
+        Map<Long, Long> orderCountMap = new HashMap<>();
+        if (!tenantIds.isEmpty()) {
+            try {
+                List<Object[]> rows = tenantRepository.countOrdersByTenantIds(tenantIds);
+                if (rows != null) {
+                    for (Object[] row : rows) {
+                        if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                            orderCountMap.put(((Number) row[0]).longValue(), ((Number) row[1]).longValue());
+                        }
+                    }
+                }
+            } catch (Exception ex) {
+                log.warn("Could not aggregate order counts for tenants {}: {}", tenantIds, ex.getMessage());
+            }
+        }
+
+        List<TenantAdminSummaryResponse> summaries = tenants.stream().map(tenant -> {
+            ResourceUsage usage = usageMap.get(tenant.getId());
+            int skuCount = (usage != null && usage.getSkuCount() != null) ? usage.getSkuCount() : 0;
+            int marketplaceCount = (usage != null && usage.getMarketplaceConnectionsCount() != null)
+                    ? usage.getMarketplaceConnectionsCount() : 0;
+            int storageUsedMb = (usage != null && usage.getStorageUsedMb() != null) ? usage.getStorageUsedMb() : 0;
+            long orderCount = orderCountMap.getOrDefault(tenant.getId(), 0L);
+            String planName = tenant.getPlanId() != null ? planNameMap.get(tenant.getPlanId()) : null;
+
+            return TenantAdminSummaryResponse.builder()
+                    .id(tenant.getId())
+                    .name(tenant.getName())
+                    .subdomain(tenant.getSubdomain())
+                    .status(tenant.getStatus() != null ? tenant.getStatus().name() : Tenant.TenantStatus.ACTIVE.name())
+                    .planId(tenant.getPlanId())
+                    .planName(planName)
+                    .skuCount(skuCount)
+                    .orderCount(orderCount)
+                    .marketplaceConnectionsCount(marketplaceCount)
+                    .storageUsedMb(storageUsedMb)
+                    .lockedReason(tenant.getLockedReason())
+                    .lockedAt(tenant.getLockedAt())
+                    .createdAt(tenant.getCreatedAt())
+                    .build();
+        }).toList();
+
+        return new PageImpl<>(summaries, pageable, tenantPage.getTotalElements());
+    }
+
+    private Tenant.TenantStatus parseTenantStatus(String rawStatus) {
+        if (rawStatus == null || rawStatus.isBlank()) {
+            return null;
+        }
+        String normalized = rawStatus.trim().toUpperCase(Locale.ROOT);
+        if ("INACTIVE".equals(normalized)) {
+            return Tenant.TenantStatus.LOCKED;
+        }
+        try {
+            return Tenant.TenantStatus.valueOf(normalized);
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException("Trạng thái Tenant không hợp lệ (chỉ chấp nhận ACTIVE hoặc LOCKED)",
+                    HttpStatus.BAD_REQUEST, "INVALID_TENANT_STATUS");
+        }
+    }
+
+    @Override
     @Transactional
     public void lockTenant(Long tenantId, String reason, Long lockedByUserId) {
         Tenant tenant = getTenantOrThrow(tenantId);
@@ -333,12 +468,22 @@ public class TenantServiceImpl implements TenantService {
         tenant.setLockedAt(Instant.now());
         tenantRepository.save(tenant);
 
-        // Ghi cờ auth:tenant_locked:<tenantId> lên Redis để lập tức vô hiệu hóa mọi phiên truy cập của Tenant
+        // Ghi cờ auth:tenant_locked:<tenantId> lên Redis không TTL để lập tức vô hiệu hóa mọi phiên truy cập của Tenant
         if (stringRedisTemplate != null) {
             stringRedisTemplate.opsForValue().set(
                     com.smartomni.common.constant.AppConstants.REDIS_PREFIX_TENANT_LOCKED + tenantId,
                     "LOCKED"
             );
+        }
+
+        // UC-26: Gọi internal API sang auth-service để thu hồi refresh token & phiên đang hoạt động (không làm rollback nếu auth-service tạm lỗi)
+        if (authInternalClient != null) {
+            try {
+                authInternalClient.evictTenantSessions(tenantId);
+            } catch (Exception ex) {
+                log.warn("Unexpected error invoking auth-service session eviction for tenantId={}: {}",
+                        tenantId, ex.getMessage());
+            }
         }
     }
 
@@ -429,6 +574,7 @@ public class TenantServiceImpl implements TenantService {
                 .tenantId(tenant.getTenantId())
                 .companyName(tenant.getName())
                 .subdomain(tenant.getSubdomain())
+                .tenantUrl(buildTenantUrl(tenant.getSubdomain()))
                 .status(tenant.getStatus() != null ? tenant.getStatus().name() : "ACTIVE")
                 .contactEmail(contactEmail)
                 .contactPhone(contactPhone)
@@ -463,12 +609,14 @@ public class TenantServiceImpl implements TenantService {
     }
 
     @Override
+    @Transactional(readOnly = true)
     public PublicTenantStorefrontResponse getPublicStorefrontProfile(String subdomain) {
         if (subdomain == null || subdomain.trim().isEmpty()) {
             throw new BusinessException("Subdomain không được để trống");
         }
 
         String clean = subdomain.trim().toLowerCase();
+        setRlsContext("app.user_role", "super_admin");
         Tenant tenant = tenantRepository.findBySubdomain(clean)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy cửa hàng với subdomain: " + clean));
 
@@ -515,5 +663,25 @@ public class TenantServiceImpl implements TenantService {
                 .address(address)
                 .status(tenant.getStatus() != null ? tenant.getStatus().name() : "ACTIVE")
                 .build();
+    }
+
+    private String buildTenantUrl(String subdomain) {
+        if (subdomain == null || subdomain.isBlank()) {
+            return null;
+        }
+        String pattern = (domainPattern != null && !domainPattern.isBlank())
+                ? domainPattern.trim()
+                : "https://{slug}.smartomni.vn";
+        String cleanSlug = subdomain.trim().toLowerCase();
+        if (pattern.contains("{slug}")) {
+            return pattern.replace("{slug}", cleanSlug);
+        }
+        return "https://" + cleanSlug + ".smartomni.vn";
+    }
+
+    private void setRlsContext(String name, String value) {
+        if (entityManager != null && TransactionSynchronizationManager.isActualTransactionActive()) {
+            RlsSession.set(entityManager, name, value);
+        }
     }
 }

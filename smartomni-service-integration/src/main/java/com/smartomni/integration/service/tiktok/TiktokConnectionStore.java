@@ -131,13 +131,45 @@ public class TiktokConnectionStore {
         return connections.findFirstByTenantIdAndPlatformOrderByIdAsc(tenantId, MarketplaceConnection.Platform.TIKTOK_SHOP);
     }
 
+    @Transactional(readOnly = true)
+    public long countActiveConnections(Long tenantId) {
+        return connections.countByTenantIdAndStatusNot(tenantId, ConnectionStatus.DISCONNECTED);
+    }
+
+    /**
+     * Active (not DISCONNECTED) connections of the tenant on every platform except {@code excluded}. Used for the plan
+     * quota when (re)authorizing a TikTok shop: the tenant's own TikTok connection, even REFRESH_REJECTED or
+     * MISSING_SCOPE, is the one being re-authorized and must not block itself.
+     */
+    @Transactional(readOnly = true)
+    public long countActiveConnectionsExcluding(Long tenantId, MarketplaceConnection.Platform excluded) {
+        return connections.countByTenantIdAndStatusNotAndPlatformNot(tenantId, ConnectionStatus.DISCONNECTED, excluded);
+    }
+
+    @Transactional
+    public MarketplaceConnection linkDirect(Long tenantId, String shopId, String shopName, Instant now) {
+        MarketplaceConnection connection = connections
+                .findFirstByTenantIdAndPlatformOrderByIdAsc(tenantId, MarketplaceConnection.Platform.TIKTOK_SHOP)
+                .orElseGet(() -> {
+                    MarketplaceConnection created = new MarketplaceConnection();
+                    created.setTenantId(tenantId);
+                    created.setPlatform(MarketplaceConnection.Platform.TIKTOK_SHOP);
+                    return created;
+                });
+        connection.setShopId(shopId);
+        connection.setShopName(shopName);
+        connection.setStatus(ConnectionStatus.CONNECTED);
+        connection.setConnectedAt(now);
+        connection.setLastErrorCode(null);
+        connection.setLastErrorAt(null);
+        return connections.saveAndFlush(connection);
+    }
+
     public Optional<MarketplaceConnection> findByShopIdentifier(String identifier) {
         if (identifier == null || identifier.isBlank()) {
             return Optional.empty();
         }
-        return connections.findFirstByShopCipher(identifier)
-                .or(() -> connections.findFirstByShopId(identifier))
-                .or(() -> connections.findFirstBySellerOpenId(identifier));
+        return connections.findTiktokByShopIdentifier(identifier);
     }
 
     @Transactional(readOnly = true)

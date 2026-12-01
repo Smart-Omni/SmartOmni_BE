@@ -1,11 +1,14 @@
 package com.smartomni.tenant.config;
 
 import com.smartomni.common.security.JwtAuthenticationFilter;
+import com.smartomni.common.security.JsonAuthenticationEntryPoint;
 import com.smartomni.common.security.JwtTokenProvider;
+import com.smartomni.common.security.PublicEndpointPaths;
 import com.smartomni.common.security.TokenBlacklistValidator;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpMethod;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -17,6 +20,7 @@ import org.springframework.security.web.authentication.UsernamePasswordAuthentic
 
 @Configuration
 @EnableWebSecurity
+@EnableMethodSecurity(prePostEnabled = true)
 public class SecurityConfig {
 
     @Bean
@@ -27,27 +31,25 @@ public class SecurityConfig {
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http,
                                            JwtTokenProvider jwtTokenProvider,
-                                           TokenBlacklistValidator tokenBlacklistValidator) throws Exception {
+                                           TokenBlacklistValidator tokenBlacklistValidator,
+                                           StringRedisTemplate stringRedisTemplate) throws Exception {
         http
             .csrf(AbstractHttpConfigurer::disable)
             .sessionManagement(sm -> sm.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+            .exceptionHandling(exceptions -> exceptions.authenticationEntryPoint(new JsonAuthenticationEntryPoint()))
             .addFilterBefore(
-                    new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator),
+                    new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate),
                     UsernamePasswordAuthenticationFilter.class)
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
+                .requestMatchers(PublicEndpointPaths.PUBLIC_AUTH_ONBOARDING_ERROR).permitAll()
                 .requestMatchers(
                         "/api/v1/tenants/check-subdomain",
-                        "/api/tenants/check-subdomain",
-                        "/api/v1/tenants/onboarding",
-                        "/api/tenants/onboarding",
-                        "/api/v1/tenants/register/onboarding",
-                        "/api/tenants/register/onboarding",
                         "/api/v1/tenants/public/**",
-                        "/api/tenants/public/**",
+                        "/webhook/sepay",
+                        "/api/v1/payments/sepay/**",
                         "/actuator/**"
                 ).permitAll()
-                .requestMatchers(HttpMethod.POST, "/api/v1/tenants", "/api/tenants").permitAll()
                 .anyRequest().authenticated()
             );
         return http.build();

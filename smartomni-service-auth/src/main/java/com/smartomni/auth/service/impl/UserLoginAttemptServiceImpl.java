@@ -41,11 +41,36 @@ public class UserLoginAttemptServiceImpl implements UserLoginAttemptService {
             if (attempts >= MAX_FAILED_ATTEMPTS) {
                 user.setLockedUntil(Instant.now().plus(LOCK_DURATION_MINUTES, ChronoUnit.MINUTES));
                 log.warn("User id {} has reached {} failed attempts, locked until {}", user.getId(), attempts, user.getLockedUntil());
+                recordBruteForceAuditLog(user.getTenantId(), user.getEmail(), attempts);
             } else {
                 log.info("User id {} failed login attempt: {}/{}", user.getId(), attempts, MAX_FAILED_ATTEMPTS);
             }
             userRepository.saveAndFlush(user);
         });
+    }
+
+    private void recordBruteForceAuditLog(Long tenantId, String email, int attempts) {
+        if (entityManager == null) {
+            return;
+        }
+        try {
+            var query = entityManager.createNativeQuery(
+                    "INSERT INTO security_audit_logs " +
+                    "(tenant_id, event_type, severity, details, session_tenant_id, review_status, detected_at) " +
+                    "VALUES (:tenantId, CAST('brute_force_lock' AS security_event_type), 'HIGH', :details, :sessionTenantId, 'OPEN', now())");
+            if (query != null) {
+                String details = String.format(
+                        "Tài khoản '%s' bị tạm khóa %d phút do đăng nhập sai liên tiếp %d lần.",
+                        email, LOCK_DURATION_MINUTES, attempts);
+                query.setParameter("tenantId", tenantId)
+                        .setParameter("details", details)
+                        .setParameter("sessionTenantId", tenantId)
+                        .executeUpdate();
+            }
+        } catch (Exception ex) {
+            log.warn("Failed to insert brute_force_lock record into security_audit_logs for email={}: {}",
+                    email, ex.getMessage());
+        }
     }
 
     @Override

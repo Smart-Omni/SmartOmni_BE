@@ -36,6 +36,13 @@ spring:
 smartomni:
   jwt:
     secret: ${JWT_SECRET}
+  tenant:
+    base-domain: ${BASE_DOMAIN:smartomni.vn}
+    supported-base-domains:
+      - smartomni.vn
+      - lvh.me
+      - smartomni.local
+      - localhost
   encryption:
     aes-key: ${SMARTOMNI_ENCRYPTION_AES_KEY}
   price-sync:
@@ -48,11 +55,14 @@ smartomni:
     base-url: ${SHOPEE_BASE_URL:https://shopee-simulator.onrender.com}
     authorization-url: ${SHOPEE_AUTHORIZATION_URL:https://shopee-simulator.onrender.com/api/v2/shop/auth_partner}
     redirect-uri: ${SHOPEE_REDIRECT_URI:http://localhost:5174/merchant/channels/shopee/callback}
+    allowed-redirect-domains: ${SHOPEE_ALLOWED_REDIRECT_DOMAINS:${BASE_DOMAIN:smartomni.vn}}
     token-get-path: ${SHOPEE_TOKEN_GET_PATH:/api/v2/auth/token/get}
     token-refresh-path: ${SHOPEE_TOKEN_REFRESH_PATH:/api/v2/auth/access_token/get}
     shop-info-path: ${SHOPEE_SHOP_INFO_PATH:/api/v2/shop/get_shop_info}
     state-ttl: ${SHOPEE_STATE_TTL:10m}
     request-timeout: ${SHOPEE_REQUEST_TIMEOUT:10s}
+    transient-retry-max-attempts: ${SHOPEE_TRANSIENT_RETRY_MAX_ATTEMPTS:1}
+    transient-retry-delay: ${SHOPEE_TRANSIENT_RETRY_DELAY:120s}
   # TikTok Shop app (SmartOmni's own app, never a shop owner's). Defaults are safe at startup; missing
   # credentials fail only when a Tenant Admin starts a connection. Switch simulator <-> TikTok by URL/credentials only.
   tiktok:
@@ -60,8 +70,11 @@ smartomni:
     app-secret: ${TIKTOK_APP_SECRET:}
     authorization-url: ${TIKTOK_AUTHORIZATION_URL:}   # seller consent page (format UNVERIFIED)
     redirect-uri: ${TIKTOK_REDIRECT_URI:}             # frontend callback page that POSTs code/state back
+    allowed-redirect-uris: ${TIKTOK_ALLOWED_REDIRECT_URIS:} # exact additional callbacks, comma-separated
     token-base-url: ${TIKTOK_TOKEN_BASE_URL:https://auth.tiktok-shops.com}
     open-api-base-url: ${TIKTOK_OPEN_API_BASE_URL:https://open-api.tiktokglobalshop.com}
+    webhook-url: ${TIKTOK_WEBHOOK_URL:}                     # callback registered for all webhook topics
+    inventory-webhook-url: ${TIKTOK_INVENTORY_WEBHOOK_URL:} # deprecated fallback for webhook-url
     state-ttl: ${TIKTOK_STATE_TTL:10m}
     required-scopes: ${TIKTOK_REQUIRED_SCOPES:}       # comma separated; empty disables the scope check
     token-rejected-codes: ${TIKTOK_TOKEN_REJECTED_CODES:}  # comma separated envelope codes

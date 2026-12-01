@@ -41,7 +41,8 @@ public class TiktokOrderClient {
      */
     public OrderSearchResponse searchOrders(String shopCipher, OrderSearchRequest request) {
         Map<String, String> query = buildSearchQuery(request);
-        JsonNode data = executor.callByShopCipher(shopCipher, "GET", SEARCH_ORDERS_PATH, query, null);
+        String body = serializeSearchBody(request);
+        JsonNode data = executor.callByShopCipher(shopCipher, "POST", SEARCH_ORDERS_PATH, query, body);
         return convert(data, OrderSearchResponse.class);
     }
 
@@ -50,8 +51,20 @@ public class TiktokOrderClient {
      */
     public OrderSearchResponse searchOrders(Long connectionId, OrderSearchRequest request) {
         Map<String, String> query = buildSearchQuery(request);
-        JsonNode data = executor.call(connectionId, "GET", SEARCH_ORDERS_PATH, query, null);
+        String body = serializeSearchBody(request);
+        JsonNode data = executor.call(connectionId, "POST", SEARCH_ORDERS_PATH, query, body);
         return convert(data, OrderSearchResponse.class);
+    }
+
+    /**
+     * Lấy chi tiết một đơn hàng qua GET /order/202507/orders?ids={orderId}.
+     */
+    public TiktokOrderDetailResponse getOrderDetail(Long connectionId, String orderId) {
+        if (orderId == null || orderId.isBlank()) {
+            return null;
+        }
+        List<TiktokOrderDetailResponse> details = getOrderDetails(connectionId, List.of(orderId.trim()));
+        return details.isEmpty() ? null : details.get(0);
     }
 
     /**
@@ -78,35 +91,46 @@ public class TiktokOrderClient {
         return parseOrdersList(data);
     }
 
+    private String serializeSearchBody(OrderSearchRequest request) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        if (request != null) {
+            if (request.getOrderStatus() != null && !request.getOrderStatus().isBlank()) {
+                body.put("order_status", request.getOrderStatus().trim());
+            }
+            if (request.getCreateTimeFrom() != null) {
+                body.put("create_time_ge", request.getCreateTimeFrom());
+            }
+            if (request.getCreateTimeTo() != null) {
+                body.put("create_time_lt", request.getCreateTimeTo());
+            }
+            if (request.getUpdateTimeFrom() != null) {
+                body.put("update_time_ge", request.getUpdateTimeFrom());
+            }
+            if (request.getUpdateTimeTo() != null) {
+                body.put("update_time_lt", request.getUpdateTimeTo());
+            }
+        }
+        try {
+            return mapper.writeValueAsString(body);
+        } catch (JsonProcessingException e) {
+            throw new TiktokApiException("Failed to serialize order search request: " + e.getMessage(),
+                    400, null, null, false);
+        }
+    }
+
     private Map<String, String> buildSearchQuery(OrderSearchRequest request) {
         Map<String, String> query = new LinkedHashMap<>();
         int pageSize = (request != null && request.getPageSize() != null) ? request.getPageSize() : 20;
         query.put("page_size", Integer.toString(pageSize));
-
         if (request != null) {
             if (request.getPageToken() != null && !request.getPageToken().isBlank()) {
                 query.put("page_token", request.getPageToken());
             }
-            if (request.getOrderStatus() != null && !request.getOrderStatus().isBlank()) {
-                query.put("order_status", request.getOrderStatus());
-            }
-            if (request.getCreateTimeFrom() != null) {
-                query.put("create_time_from", request.getCreateTimeFrom().toString());
-            }
-            if (request.getCreateTimeTo() != null) {
-                query.put("create_time_to", request.getCreateTimeTo().toString());
-            }
-            if (request.getUpdateTimeFrom() != null) {
-                query.put("update_time_from", request.getUpdateTimeFrom().toString());
-            }
-            if (request.getUpdateTimeTo() != null) {
-                query.put("update_time_to", request.getUpdateTimeTo().toString());
-            }
             if (request.getSortBy() != null && !request.getSortBy().isBlank()) {
-                query.put("sort_by", request.getSortBy());
+                query.put("sort_field", request.getSortBy());
             }
             if (request.getSortType() != null && !request.getSortType().isBlank()) {
-                query.put("sort_type", request.getSortType());
+                query.put("sort_order", request.getSortType());
             }
         }
         return query;

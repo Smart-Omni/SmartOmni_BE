@@ -35,6 +35,16 @@ public final class ShopeeProductMapper {
             v.setCurrency(item.currency() != null ? item.currency() : "VND");
             v.setPrice(item.currentPrice());
             v.setVariantName("Default");
+
+            Integer stockQty = item.availableStock();
+            if (models != null && !models.isEmpty()) {
+                Integer modelStock = models.get(0).availableStock();
+                if (modelStock != null && (stockQty == null || modelStock > 0)) {
+                    stockQty = modelStock;
+                }
+            }
+            v.setStock(stock(stockQty));
+
             variants.add(v);
         } else {
             // 2-Tier or multi-model variations
@@ -45,10 +55,23 @@ public final class ShopeeProductMapper {
                 v.setCurrency(m.currency() != null ? m.currency() : "VND");
                 v.setPrice(m.currentPrice());
                 v.setVariantName(m.modelName() != null && !m.modelName().isBlank() ? m.modelName() : "Model " + m.modelId());
+
+                v.setStock(stock(m.availableStock()));
+
                 variants.add(v);
             }
         }
         dto.setVariants(variants);
         return dto;
+    }
+
+    /** Unknown stock stays {@code null} so the importer reports {@code STOCK_MISSING} instead of creating 0. */
+    private static List<MarketplaceProductDto.StockDto> stock(Integer quantity) {
+        if (quantity == null) {
+            return null;
+        }
+        MarketplaceProductDto.StockDto value = new MarketplaceProductDto.StockDto();
+        value.setQuantity(quantity);
+        return List.of(value);
     }
 }

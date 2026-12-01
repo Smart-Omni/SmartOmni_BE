@@ -20,6 +20,7 @@ import com.smartomni.common.exception.InvalidTokenException;
 import com.smartomni.common.exception.ResourceNotFoundException;
 import com.smartomni.common.persistence.RlsSession;
 import com.smartomni.common.security.JwtTokenProvider;
+import com.smartomni.common.security.UserAccessState;
 import com.smartomni.common.tenant.TenantContext;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
@@ -82,25 +83,69 @@ public class AuthServiceImpl implements AuthService {
             throw new BusinessException("Email đã được sử dụng trong hệ thống", HttpStatus.CONFLICT, "EMAIL_ALREADY_EXISTS");
         }
 
-        // Luồng 1: Đăng ký Chuẩn cho Customer/General User không gắn Tenant (tenant_id = null)
+        User.UserRole targetRole = resolveSelfRegisterRole(request.getRole());
+
+        // B2: Với CUSTOMER, phân giải cửa hàng nếu có subdomain (body hoặc Host/TenantContext) hoặc tenantId.
+        // Với MANAGER tự đăng ký (Guest), không bắt buộc subdomain/tenantId và khởi tạo tenantId = null.
+        Long resolvedTenantId = null;
+        String resolvedSubdomain = null;
+        if (targetRole == User.UserRole.CUSTOMER) {
+            String requestedSubdomain = request.getSubdomain();
+            if ((requestedSubdomain == null || requestedSubdomain.trim().isEmpty()) && TenantContext.getCurrentSubdomain() != null) {
+                requestedSubdomain = TenantContext.getCurrentSubdomain();
+            }
+
+            if (requestedSubdomain != null && !requestedSubdomain.trim().isEmpty()) {
+                String targetSubdomain = requestedSubdomain.trim().toLowerCase(Locale.ROOT);
+                TenantLookup tenant = tenantLookupRepository.findBySubdomain(targetSubdomain)
+                        .orElseThrow(() -> new BusinessException(
+                                "Không tìm thấy cửa hàng với subdomain: " + targetSubdomain,
+                                HttpStatus.NOT_FOUND,
+                                "STORE_NOT_FOUND"));
+                if (tenant.isLocked()) {
+                    String reason = tenant.lockedReason() != null ? tenant.lockedReason() : "Vui lòng liên hệ bộ phận hỗ trợ";
+                    throw new BusinessException("Tổ chức/Tenant '" + tenant.name() + "' đã bị khóa. Lý do: " + reason,
+                            HttpStatus.FORBIDDEN, "TENANT_LOCKED");
+                }
+                resolvedTenantId = tenant.id();
+                resolvedSubdomain = tenant.subdomain();
+            } else if (request.getTenantId() != null) {
+                TenantLookup tenant = tenantLookupRepository.findById(request.getTenantId())
+                        .orElseThrow(() -> new BusinessException(
+                                "Không tìm thấy cửa hàng với id: " + request.getTenantId(),
+                                HttpStatus.NOT_FOUND,
+                                "STORE_NOT_FOUND"));
+                if (tenant.isLocked()) {
+                    String reason = tenant.lockedReason() != null ? tenant.lockedReason() : "Vui lòng liên hệ bộ phận hỗ trợ";
+                    throw new BusinessException("Tổ chức/Tenant '" + tenant.name() + "' đã bị khóa. Lý do: " + reason,
+                            HttpStatus.FORBIDDEN, "TENANT_LOCKED");
+                }
+                resolvedTenantId = tenant.id();
+                resolvedSubdomain = tenant.subdomain();
+            }
+        }
+
         User user = User.builder()
                 .email(email)
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .fullName(request.getFullName().trim())
                 .phone(request.getPhone() != null && !request.getPhone().trim().isEmpty() ? request.getPhone().trim() : null)
                 .avatar(request.getAvatar() != null && !request.getAvatar().trim().isEmpty() ? request.getAvatar().trim() : null)
-                .role(User.UserRole.CUSTOMER)
+                .role(targetRole)
                 .status(User.UserStatus.ACTIVE)
                 .failedLoginAttempts(0)
                 .build();
-        user.setTenantId(null);
+        user.setTenantId(resolvedTenantId);
 
         setRlsContext("app.auth_email", email);
         setRlsContext("app.user_role", "super_admin");
         User savedUser = userRepository.save(user);
-        log.info("Successfully registered new standard user ID: {}, email: {}", savedUser.getId(), savedUser.getEmail());
+        log.info("Successfully registered new user ID: {}, email: {}, tenantId: {}",
+                savedUser.getId(), savedUser.getEmail(), resolvedTenantId);
 
-        String accessToken = jwtTokenProvider.generateToken(savedUser.getId(), savedUser.getRole().name(), null, null);
+        publishAccessState(savedUser);
+        String accessToken = jwtTokenProvider.generateToken(
+                savedUser.getId(), savedUser.getRole().name(), resolvedTenantId, resolvedSubdomain, savedUser.getTokenVersion());
         String refreshToken = storeRefreshTokenInRedis(savedUser.getId());
 
         AuthResponse.UserInfo userInfo = AuthResponse.UserInfo.builder()
@@ -110,8 +155,8 @@ public class AuthServiceImpl implements AuthService {
                 .phone(savedUser.getPhone())
                 .avatar(savedUser.getAvatar())
                 .role(savedUser.getRole().name())
-                .tenantId(null)
-                .subdomain(null)
+                .tenantId(resolvedTenantId)
+                .subdomain(resolvedSubdomain)
                 .build();
 
         return AuthResponse.builder()
@@ -216,7 +261,8 @@ public class AuthServiceImpl implements AuthService {
         userRepository.save(user);
 
         // Sinh JWT Access Token chứa user_id, role, tenant_id, subdomain
-        String accessToken = jwtTokenProvider.generateToken(user.getId(), user.getRole().name(), user.getTenantId(), resolvedSubdomain);
+        publishAccessState(user);
+        String accessToken = jwtTokenProvider.generateToken(user.getId(), user.getRole().name(), user.getTenantId(), resolvedSubdomain, user.getTokenVersion());
 
         // Sinh và lưu Refresh Token vào Redis
         String refreshToken = storeRefreshTokenInRedis(user.getId());
@@ -283,7 +329,8 @@ public class AuthServiceImpl implements AuthService {
         }
 
         // Cấp Access Token mới
-        String newAccessToken = jwtTokenProvider.generateToken(user.getId(), user.getRole().name(), user.getTenantId(), resolvedSubdomain);
+        publishAccessState(user);
+        String newAccessToken = jwtTokenProvider.generateToken(user.getId(), user.getRole().name(), user.getTenantId(), resolvedSubdomain, user.getTokenVersion());
 
         // Rotate Refresh Token: Xóa token cũ và lưu token mới
         stringRedisTemplate.delete(REDIS_PREFIX_REFRESH + refreshToken);
@@ -462,15 +509,13 @@ public class AuthServiceImpl implements AuthService {
         }
         log.info("Evicting all sessions and refresh tokens for tenant: {}", tenantId);
 
-        // 1. Ghi cờ auth:tenant_locked:<tenantId> lên Redis
+        // 1. Ghi cờ auth:tenant_locked:<tenantId> lên Redis không đặt TTL để tránh ghi đè trạng thái khóa vĩnh viễn từ tenant-service
         stringRedisTemplate.opsForValue().set(
                 AppConstants.REDIS_PREFIX_TENANT_LOCKED + tenantId,
-                "LOCKED",
-                24,
-                TimeUnit.HOURS
+                "LOCKED"
         );
 
-        // 2. Thu hồi toàn bộ Refresh Tokens của mọi người dùng thuộc Tenant đó
+        // 2. Thu hồi toàn bộ Refresh Tokens và trạng thái phiên truy cập của mọi người dùng thuộc Tenant đó
         setRlsContext("app.user_role", "super_admin");
         var users = userRepository.findByTenantId(tenantId);
         for (User user : users) {
@@ -479,6 +524,7 @@ public class AuthServiceImpl implements AuthService {
                 stringRedisTemplate.delete(REDIS_PREFIX_REFRESH + existingRefreshToken);
             }
             stringRedisTemplate.delete(REDIS_PREFIX_USER_REFRESH + user.getId());
+            stringRedisTemplate.delete(UserAccessState.key(user.getId()));
         }
         log.info("Successfully evicted sessions for {} users belonging to tenant: {}", users.size(), tenantId);
     }
@@ -487,5 +533,28 @@ public class AuthServiceImpl implements AuthService {
         if (entityManager != null && TransactionSynchronizationManager.isActualTransactionActive()) {
             RlsSession.set(entityManager, name, value);
         }
+    }
+
+    private void publishAccessState(User user) {
+        if (!UserAccessState.publishActive(stringRedisTemplate, user.getId(), user.getTokenVersion())) {
+            throw new InvalidTokenException("Phiên đăng nhập đã bị thu hồi");
+        }
+    }
+
+    private User.UserRole resolveSelfRegisterRole(String rawRole) {
+        if (rawRole == null || rawRole.trim().isEmpty()) {
+            return User.UserRole.CUSTOMER;
+        }
+        String normalized = rawRole.trim().toUpperCase(Locale.ROOT);
+        if ("CUSTOMER".equals(normalized)) {
+            return User.UserRole.CUSTOMER;
+        }
+        if ("MANAGER".equals(normalized)) {
+            return User.UserRole.MANAGER;
+        }
+        throw new BusinessException(
+                "Vai trò đăng ký không hợp lệ. Chỉ cho phép CUSTOMER hoặc MANAGER",
+                HttpStatus.BAD_REQUEST,
+                "INVALID_ROLE");
     }
 }

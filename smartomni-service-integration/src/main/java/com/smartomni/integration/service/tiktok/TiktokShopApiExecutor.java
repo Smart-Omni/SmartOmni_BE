@@ -2,6 +2,7 @@ package com.smartomni.integration.service.tiktok;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.smartomni.integration.client.tiktok.TiktokApiException;
+import com.smartomni.integration.client.tiktok.TiktokHttpTransport;
 import com.smartomni.integration.client.tiktok.TiktokOpenApiClient;
 import com.smartomni.integration.config.TiktokProperties;
 import com.smartomni.common.exception.BusinessException;
@@ -56,13 +57,28 @@ public class TiktokShopApiExecutor {
     }
 
     /**
+     * Executes a signed OpenAPI binary call (e.g. shipping label PDF download) with single token refresh on 401.
+     */
+    public TiktokHttpTransport.BinaryResponse callBinary(Long connectionId, String method, String path,
+                                                         Map<String, String> query, String body) {
+        TiktokTokenService.Credentials credentials = tokens.credentials(connectionId);
+        TiktokHttpTransport.BinaryResponse response = client.callBinary(
+                method, path, query, body, credentials.accessToken(), credentials.shopCipher());
+        if (properties.getTokenRejectedHttpStatuses().contains(response.status())) {
+            TiktokTokenService.Credentials renewed = tokens.refreshAfterRejection(connectionId, credentials.tokenVersion());
+            return client.callBinary(method, path, query, body, renewed.accessToken(), renewed.shopCipher());
+        }
+        return response;
+    }
+
+    /**
      * Executes an OpenAPI call resolving the connection and tenant context by shopCipher.
      */
     public JsonNode callByShopCipher(String shopCipher, String method, String path, Map<String, String> query, String body) {
         if (connectionRepository == null) {
             throw new IllegalStateException("MarketplaceConnectionRepository is required for callByShopCipher");
         }
-        MarketplaceConnection connection = connectionRepository.findFirstByShopCipher(shopCipher)
+        MarketplaceConnection connection = connectionRepository.findTiktokByShopCipher(shopCipher)
                 .orElseThrow(() -> new BusinessException("TikTok connection not found for shopCipher: " + shopCipher,
                         HttpStatus.NOT_FOUND, "TIKTOK_CONNECTION_NOT_FOUND"));
 
