@@ -1,0 +1,117 @@
+name: Deploy Backend to VPS
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-vps-be
+  cancel-in-progress: false
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+
+      - name: Build prebuilt Spring Boot JARs
+        run: mvn -B -T 1C -DskipTests clean package
+
+      - name: Configure SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts
+
+      - name: Sync deployment config and prebuilt JARs to VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          SSH_CMD="ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes"
+          TARGET="${VPS_USER}@${VPS_HOST}:/opt/smartomni/SmartOmmi_BE"
+
+          # Sync Compose, Nginx, Dockerfiles, and scripts without touching .env or target/
+          rsync -az -e "$SSH_CMD" \
+            --include='docker-compose.yml' \
+            --include='docker-compose.prebuilt.yml' \
+            --include='docker-compose.prod.yml' \
+            --include='Dockerfile.prebuilt' \
+            --include='.env.prod.example' \
+            --include='nginx/***' \
+            --include='dns/***' \
+            --include='deploy/***' \
+            --include='scripts/***' \
+            --exclude='*' \
+            ./ "${TARGET}/"
+
+          # Sync only the freshly built *-exec.jar for each service module
+          for mod in \
+            smartomni-jobs \
+            smartomni-service-auth \
+            smartomni-service-tenant \
+            smartomni-service-catalog \
+            smartomni-service-inventory \
+            smartomni-service-order \
+            smartomni-service-integration \
+            smartomni-service-ai; do
+            $SSH_CMD "${VPS_USER}@${VPS_HOST}" "mkdir -p /opt/smartomni/SmartOmmi_BE/${mod}/target"
+            rsync -az --delete -e "$SSH_CMD" \
+              --include='*-exec.jar' \
+              --exclude='*' \
+              "${mod}/target/" "${TARGET}/${mod}/target/"
+          done
+
+      - name: Rebuild containers and verify health on VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -o StrictHostKeyChecking=yes "${VPS_USER}@${VPS_HOST}" '
+            set -euo pipefail
+            cd /opt/smartomni/SmartOmmi_BE
+
+            if [ ! -f .env ]; then
+              echo "ERROR: /opt/smartomni/SmartOmmi_BE/.env is missing on VPS!" >&2
+              exit 1
+            fi
+
+            # Update host Nginx config if present
+            if [ -f deploy/nginx-smartomni.ap.vn.conf ]; then
+              cp deploy/nginx-smartomni.ap.vn.conf /etc/nginx/sites-available/smartomni.ap.vn
+              nginx -t
+              systemctl reload nginx
+            fi
+
+            docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.prod.yml up -d --build --remove-orphans
+            docker image prune -f
+
+            # Wait up to 90s for gateway health check
+            for i in $(seq 1 18); do
+              if curl -fsS http://127.0.0.1:8080/health | grep -q "^ok$"; then
+                echo "Gateway health check passed."
+                exit 0
+              fi
+              sleep 5
+            done
+
+            echo "ERROR: Gateway health check did not pass in time." >&2
+            docker compose ps
+            exit 1
+          '
