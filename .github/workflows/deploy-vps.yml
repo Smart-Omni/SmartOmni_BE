@@ -99,19 +99,34 @@ jobs:
               systemctl reload nginx
             fi
 
-            docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.prod.yml up -d --build --remove-orphans
+            COMPOSE="docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.prod.yml"
+            $COMPOSE up -d --build --remove-orphans
+            # Refresh Nginx upstream container IPs after backend containers are recreated
+            $COMPOSE restart gateway
             docker image prune -f
 
-            # Wait up to 90s for gateway health check
-            for i in $(seq 1 18); do
-              if curl -fsS http://127.0.0.1:8080/health | grep -q "^ok$"; then
-                echo "Gateway health check passed."
+            # Wait up to 150s for gateway AND upstream Spring Boot services to stop returning 502/503/504
+            for i in $(seq 1 30); do
+              HEALTH=$(curl -sS http://127.0.0.1:8080/health || true)
+              TENANT_CODE=$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/api/v1/tenants/me || echo "000")
+              ORDER_CODE=$(curl -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/api/v1/orders || echo "000")
+              echo "Attempt ${i}/30: health=${HEALTH:-none}, tenant=${TENANT_CODE}, order=${ORDER_CODE}"
+
+              if [ "$HEALTH" = "ok" ] \
+                && [ "$TENANT_CODE" != "000" ] && [ "$TENANT_CODE" != "502" ] && [ "$TENANT_CODE" != "503" ] && [ "$TENANT_CODE" != "504" ] \
+                && [ "$ORDER_CODE" != "000" ] && [ "$ORDER_CODE" != "502" ] && [ "$ORDER_CODE" != "503" ] && [ "$ORDER_CODE" != "504" ]; then
+                echo "Gateway and upstream Spring Boot services are healthy."
                 exit 0
+              fi
+
+              # Re-sync gateway DNS cache midway in case any service restarted after initial boot
+              if [ "$i" -eq 12 ] || [ "$i" -eq 22 ]; then
+                $COMPOSE restart gateway
               fi
               sleep 5
             done
 
-            echo "ERROR: Gateway health check did not pass in time." >&2
+            echo "ERROR: Upstream services did not become ready in time." >&2
             docker compose ps
             exit 1
           '
