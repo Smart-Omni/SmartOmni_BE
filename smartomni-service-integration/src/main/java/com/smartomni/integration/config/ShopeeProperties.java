@@ -33,6 +33,12 @@ public class ShopeeProperties {
     /** Frontend callback page URL where the seller is redirected back. */
     private String redirectUri = "http://localhost:5174/merchant/channels/shopee/callback";
 
+    /**
+     * Comma-separated base domains allowed for dynamic HTTPS redirect URIs (apex and subdomains).
+     * Defaults to smartomni.vn; override via SHOPEE_ALLOWED_REDIRECT_DOMAINS or BASE_DOMAIN.
+     */
+    private String allowedRedirectDomains = "smartomni.vn";
+
     private String tokenGetPath = "/api/v2/auth/token/get";
     private String tokenRefreshPath = "/api/v2/auth/access_token/get";
     private String shopInfoPath = "/api/v2/shop/get_shop_info";

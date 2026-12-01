@@ -4,6 +4,8 @@ x-database-environment: &database-environment
   DB_APP_PASSWORD: ${DB_APP_PASSWORD:?Set DB_APP_PASSWORD in .env}
   DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:?Set DB_MIGRATION_PASSWORD in .env}
   JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+  BASE_DOMAIN: ${BASE_DOMAIN:-smartomni.vn}
+  SMARTOMNI_TENANT_BASE_DOMAIN: ${BASE_DOMAIN:-smartomni.vn}
   SPRING_DATA_REDIS_HOST: redis
   REDIS_HOST: redis
   SPRING_RABBITMQ_HOST: rabbitmq
@@ -122,6 +124,7 @@ services:
       ORDER_JOB_URL: http://order-service:8085/internal/jobs/poll-orders
       INTEGRATION_JOB_URL: http://integration-service:8086/internal/jobs/sync-prices
       INVENTORY_JOB_URL: http://inventory-service:8084/internal/jobs/publish-outbox
+      LOYALTY_JOB_URL: http://order-service:8085/internal/jobs/award-loyalty-points
     networks:
       - smartomni-net
 
@@ -139,6 +142,8 @@ services:
         condition: service_started
     environment:
       <<: *database-environment
+      SMARTOMNI_AUTH_RESET_PASSWORD_URL: ${SMARTOMNI_AUTH_RESET_PASSWORD_URL:-https://smartomni.vn/reset-password?token=}
+      SMARTOMNI_MAIL_FROM: ${SMARTOMNI_MAIL_FROM:-noreply@smartomni.vn}
     networks:
       - smartomni-net
 
@@ -156,6 +161,15 @@ services:
         condition: service_started
     environment:
       <<: *database-environment
+      AUTH_SERVICE_URL: http://auth-service:8081
+      APP_DOMAIN_PATTERN: ${APP_DOMAIN_PATTERN:-https://{slug}.smartomni.vn}
+      SEPAY_ENABLED: ${SEPAY_ENABLED:-true}
+      SEPAY_ACCOUNT_NUMBER: ${SEPAY_ACCOUNT_NUMBER:-0000000001}
+      SEPAY_BANK_ID: ${SEPAY_BANK_ID:-MBBank}
+      SEPAY_ACCOUNT_HOLDER: ${SEPAY_ACCOUNT_HOLDER:-HO KINH DOANH SmartOmni}
+      SEPAY_WEBHOOK_SECRET: ${SEPAY_WEBHOOK_SECRET:-test_sepay_secret_key_123}
+      SEPAY_PRO_PRICE: ${SEPAY_PRO_PRICE:-499000.00}
+      SEPAY_QR_TEMPLATE: ${SEPAY_QR_TEMPLATE:-compact}
     networks:
       - smartomni-net
 
@@ -241,6 +255,7 @@ services:
       SHOPEE_BASE_URL: ${SHOPEE_BASE_URL:-https://shopee-simulator.onrender.com}
       SHOPEE_AUTHORIZATION_URL: ${SHOPEE_AUTHORIZATION_URL:-https://shopee-simulator.onrender.com/api/v2/shop/auth_partner}
       SHOPEE_REDIRECT_URI: ${SHOPEE_REDIRECT_URI:-http://localhost:5174/merchant/channels/shopee/callback}
+      SHOPEE_ALLOWED_REDIRECT_DOMAINS: ${SHOPEE_ALLOWED_REDIRECT_DOMAINS:-${BASE_DOMAIN:-smartomni.vn}}
       TIKTOK_APP_KEY: ${TIKTOK_APP_KEY:-}
       TIKTOK_APP_SECRET: ${TIKTOK_APP_SECRET:-}
       TIKTOK_AUTHORIZATION_URL: ${TIKTOK_AUTHORIZATION_URL:-}

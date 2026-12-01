@@ -1,0 +1,57 @@
+# =====================================================================
+# Production overlay for cloud VPS deployment (behind host Nginx HTTPS).
+# Local Docker dev continues using `docker compose up -d` unchanged.
+#
+# On the VPS, run:
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# Or with prebuilt JARs:
+#   docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.prod.yml up -d --build
+# =====================================================================
+
+x-prod-jvm: &prod-jvm
+  restart: unless-stopped
+  environment:
+    JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--Xms64m -Xmx384m -XX:MaxMetaspaceSize=128m}
+    SERVER_FORWARD_HEADERS_STRATEGY: framework
+
+services:
+  # Lock down infrastructure ports: accessible only inside smartomni-net
+  postgres:
+    ports: !reset []
+
+  redis:
+    ports: !reset []
+
+  rabbitmq:
+    ports: !reset []
+
+  # Bind internal Nginx gateway to localhost only; host Nginx handles public 80/443 + SSL
+  gateway:
+    ports: !override
+      - "127.0.0.1:8080:80"
+
+  jobs-service:
+    restart: unless-stopped
+    environment:
+      JAVA_TOOL_OPTIONS: ${JOBS_JAVA_TOOL_OPTIONS:--Xms32m -Xmx192m -XX:MaxMetaspaceSize=96m}
+
+  auth-service:
+    <<: *prod-jvm
+
+  tenant-service:
+    <<: *prod-jvm
+
+  catalog-service:
+    <<: *prod-jvm
+
+  inventory-service:
+    <<: *prod-jvm
+
+  order-service:
+    <<: *prod-jvm
+
+  integration-service:
+    <<: *prod-jvm
+
+  ai-service:
+    <<: *prod-jvm

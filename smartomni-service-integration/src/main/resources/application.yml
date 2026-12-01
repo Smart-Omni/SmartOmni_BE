@@ -37,6 +37,7 @@ smartomni:
   jwt:
     secret: ${JWT_SECRET}
   tenant:
+    base-domain: ${BASE_DOMAIN:smartomni.vn}
     supported-base-domains:
       - smartomni.vn
       - lvh.me
@@ -54,6 +55,7 @@ smartomni:
     base-url: ${SHOPEE_BASE_URL:https://shopee-simulator.onrender.com}
     authorization-url: ${SHOPEE_AUTHORIZATION_URL:https://shopee-simulator.onrender.com/api/v2/shop/auth_partner}
     redirect-uri: ${SHOPEE_REDIRECT_URI:http://localhost:5174/merchant/channels/shopee/callback}
+    allowed-redirect-domains: ${SHOPEE_ALLOWED_REDIRECT_DOMAINS:${BASE_DOMAIN:smartomni.vn}}
     token-get-path: ${SHOPEE_TOKEN_GET_PATH:/api/v2/auth/token/get}
     token-refresh-path: ${SHOPEE_TOKEN_REFRESH_PATH:/api/v2/auth/access_token/get}
     shop-info-path: ${SHOPEE_SHOP_INFO_PATH:/api/v2/shop/get_shop_info}

@@ -31,6 +31,7 @@ logs/
 # Local environment and credentials; keep shareable examples in Git
 .env*
 !.env.example
+!.env.*.example
 *.env
 !*.env.example
 # Keep environment-specific Spring configuration out of commits by default.
