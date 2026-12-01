@@ -254,4 +254,70 @@ class Phase2AdvisorDiagnosticsTest {
         assertEquals("LOSS_RISK", item.status());
         assertEquals(new BigDecimal("11.8"), item.maxSafeDiscountPct());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void singlePlatformMarginFilterExcludesSkusNotListedOnThatChannel() throws Exception {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        SalesCalendarService calendar = mock(SalesCalendarService.class);
+        ObjectMapper mapper = new ObjectMapper();
+        mapper.registerModule(new JavaTimeModule());
+
+        when(jdbc.query(contains("FROM order_finance_snapshots"), any(SqlParameterSource.class), any(RowMapper.class)))
+                .thenReturn(List.of());
+
+        when(jdbc.query(contains("FROM product_skus"), any(SqlParameterSource.class), any(RowMapper.class)))
+                .thenAnswer(inv -> {
+                    RowMapper<Object> rm = inv.getArgument(2);
+                    ResultSet r1 = mock(ResultSet.class);
+                    when(r1.getLong("id")).thenReturn(301L);
+                    when(r1.getString("sku_code")).thenReturn("SHOPEE-ONLY");
+                    when(r1.getString("display_name")).thenReturn("Sản phẩm chỉ bán Shopee");
+                    when(r1.getBigDecimal("base_price")).thenReturn(new BigDecimal("175000"));
+                    when(r1.getBigDecimal("cost_price")).thenReturn(new BigDecimal("50000"));
+                    when(r1.getInt("available")).thenReturn(10);
+                    when(r1.getInt("on_hand")).thenReturn(10);
+                    when(r1.getInt("reserved")).thenReturn(0);
+
+                    ResultSet r2 = mock(ResultSet.class);
+                    when(r2.getLong("id")).thenReturn(302L);
+                    when(r2.getString("sku_code")).thenReturn("TIKTOK-ONLY");
+                    when(r2.getString("display_name")).thenReturn("Sản phẩm chỉ bán TikTok");
+                    when(r2.getBigDecimal("base_price")).thenReturn(new BigDecimal("200000"));
+                    when(r2.getBigDecimal("cost_price")).thenReturn(new BigDecimal("90000"));
+                    when(r2.getInt("available")).thenReturn(15);
+                    when(r2.getInt("on_hand")).thenReturn(15);
+                    when(r2.getInt("reserved")).thenReturn(0);
+                    return List.of(rm.mapRow(r1, 0), rm.mapRow(r2, 1));
+                });
+
+        doAnswer(inv -> {
+            String sql = inv.getArgument(0, String.class);
+            RowCallbackHandler rch = inv.getArgument(2);
+            if (sql.contains("FROM product_marketplace_links")) {
+                ResultSet rSh = mock(ResultSet.class);
+                when(rSh.getLong("sku_id")).thenReturn(301L);
+                when(rSh.getString("platform")).thenReturn("shopee");
+                when(rSh.getBigDecimal("platform_price")).thenReturn(new BigDecimal("175000"));
+                rch.processRow(rSh);
+
+                ResultSet rTk = mock(ResultSet.class);
+                when(rTk.getLong("sku_id")).thenReturn(302L);
+                when(rTk.getString("platform")).thenReturn("tiktok_shop");
+                when(rTk.getBigDecimal("platform_price")).thenReturn(new BigDecimal("210000"));
+                rch.processRow(rTk);
+            }
+            return null;
+        }).when(jdbc).query(anyString(), any(SqlParameterSource.class), any(RowCallbackHandler.class));
+
+        InventoryAdvisorService service = new InventoryAdvisorService(jdbc, calendar, mapper, FIXED_CLOCK);
+
+        var tiktokOnly = service.checkPreSaleMargin(1L, new MarginCheckRequest(null, new BigDecimal("15"), "TIKTOK_SHOP", null));
+        assertEquals(1, tiktokOnly.items().size());
+        assertEquals("TIKTOK-ONLY", tiktokOnly.items().get(0).skuCode());
+
+        var shopeeOnly = service.checkPreSaleMargin(1L, new MarginCheckRequest(null, new BigDecimal("15"), "SHOPEE", null));
+        assertEquals(1, shopeeOnly.items().size());
+        assertEquals("SHOPEE-ONLY", shopeeOnly.items().get(0).skuCode());
+    }
 }

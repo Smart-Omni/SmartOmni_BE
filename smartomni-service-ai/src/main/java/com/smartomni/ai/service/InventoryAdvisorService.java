@@ -504,9 +504,18 @@ public class InventoryAdvisorService {
         int missingCostCount = 0;
 
         for (SkuStockRow sku : activeSkus) {
+            ChannelPrices cp = channelPricesBySku.getOrDefault(sku.skuId(), ChannelPrices.EMPTY);
+
+            // When filtering to a single marketplace, include ONLY SKUs actually listed on that marketplace
+            if ("SHOPEE".equals(platformScope) && cp.shopeePrice() == null) {
+                continue;
+            }
+            if ("TIKTOK_SHOP".equals(platformScope) && cp.tiktokPrice() == null) {
+                continue;
+            }
+
             BigDecimal costPrice = resolveSkuCostPrice(sku, configBundle);
             BigDecimal basePrice = sku.basePrice() != null ? sku.basePrice() : BigDecimal.ZERO;
-            ChannelPrices cp = channelPricesBySku.getOrDefault(sku.skuId(), ChannelPrices.EMPTY);
             boolean hasAnyChannelPrice = cp.shopeePrice() != null || cp.tiktokPrice() != null;
 
             ChannelMarginDetail shopeeDetail = cp.shopeePrice() != null
@@ -520,13 +529,9 @@ public class InventoryAdvisorService {
             // Pick primary view / worst-case summary for sorting & backwards-compatible fields
             ChannelMarginDetail primary;
             if ("SHOPEE".equals(platformScope)) {
-                primary = cp.shopeePrice() != null
-                        ? shopeeDetail
-                        : evaluateChannelMargin("SHOPEE", basePrice, "INTERNAL_BASE_FALLBACK", discountPct, shopeeFee, costPrice);
+                primary = shopeeDetail;
             } else if ("TIKTOK_SHOP".equals(platformScope)) {
-                primary = cp.tiktokPrice() != null
-                        ? tiktokDetail
-                        : evaluateChannelMargin("TIKTOK_SHOP", basePrice, "INTERNAL_BASE_FALLBACK", discountPct, tiktokFee, costPrice);
+                primary = tiktokDetail;
             } else if (!hasAnyChannelPrice) {
                 primary = evaluateChannelMargin("INTERNAL", basePrice, "INTERNAL_BASE_FALLBACK", discountPct, overallFee, costPrice);
             } else {
