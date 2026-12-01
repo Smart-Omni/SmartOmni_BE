@@ -457,8 +457,8 @@ public class AiContextBuilder {
         try {
             Instant from = todayVn.minusDays(29).atStartOfDay(VN_ZONE).toInstant();
             String sql = """
-                    SELECT COALESCE(NULLIF(ps.sku_code, ''), NULLIF(oi.seller_sku, ''), 'UNMAPPED') AS sku_code,
-                           COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), NULLIF(oi.product_name, ''), 'Sản phẩm') AS display_name,
+                    SELECT COALESCE(NULLIF(ps.sku_code, ''), NULLIF(oi.seller_sku, ''), 'UNMAPPED') AS resolved_sku_code,
+                           COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), NULLIF(oi.product_name, ''), 'Sản phẩm') AS resolved_display_name,
                            COALESCE(SUM(CASE WHEN LOWER(o.status::text) = 'cancelled' THEN COALESCE(oi.quantity, 0) ELSE 0 END), 0) AS cancelled_units,
                            COALESCE(SUM(CASE WHEN LOWER(o.status::text) IN ('returned', 'refunded') THEN COALESCE(oi.quantity, 0) ELSE 0 END), 0) AS returned_units
                     FROM order_items oi
@@ -468,7 +468,8 @@ public class AiContextBuilder {
                     WHERE oi.tenant_id = :tenantId
                       AND LOWER(o.status::text) IN ('cancelled', 'returned', 'refunded')
                       AND COALESCE(o.marketplace_created_at, o.created_at) >= :from
-                    GROUP BY sku_code, display_name
+                    GROUP BY COALESCE(NULLIF(ps.sku_code, ''), NULLIF(oi.seller_sku, ''), 'UNMAPPED'),
+                             COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), NULLIF(oi.product_name, ''), 'Sản phẩm')
                     HAVING SUM(COALESCE(oi.quantity, 0)) > 0
                     ORDER BY SUM(COALESCE(oi.quantity, 0)) DESC
                     LIMIT 5
@@ -477,8 +478,8 @@ public class AiContextBuilder {
                     new MapSqlParameterSource().addValue("tenantId", tenantId).addValue("from", Timestamp.from(from)),
                     (rs, rowNum) -> {
                         Map<String, Object> row = new LinkedHashMap<>();
-                        row.put("sku", rs.getString("sku_code"));
-                        row.put("name", rs.getString("display_name"));
+                        row.put("sku", rs.getString("resolved_sku_code"));
+                        row.put("name", rs.getString("resolved_display_name"));
                         row.put("cancelledUnits", rs.getLong("cancelled_units"));
                         row.put("returnedUnits", rs.getLong("returned_units"));
                         return row;
