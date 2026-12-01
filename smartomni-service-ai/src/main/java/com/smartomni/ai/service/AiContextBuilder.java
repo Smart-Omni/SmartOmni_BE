@@ -6,6 +6,10 @@ import com.smartomni.ai.client.MarketplacePromoInternalClient.EngagementEnvelope
 import com.smartomni.ai.client.MarketplacePromoInternalClient.LivePromotionItem;
 import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse;
 import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse.SkuAdvisorRecommendation;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.ChannelMarginDetail;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.MarginCheckRequest;
+import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.SkuMarginCheckItem;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
 import com.smartomni.ai.dto.insights.OrderOutcomesResponse;
 import com.smartomni.ai.dto.insights.SalesInsightsResponse;
@@ -99,6 +103,17 @@ public class AiContextBuilder {
         pack.put("asOfDateVn", todayVn.toString());
         pack.put("timezone", VN_ZONE.getId());
 
+        // Pre-fetch per-channel unit economics at 0% discount so Gemini knows exact Shopee vs. TikTok prices, fees, and max safe discounts
+        MarginGuardrailResponse baselineMargins = safeCall(
+                () -> inventoryAdvisorService.checkPreSaleMargin(tenantId, new MarginCheckRequest(null, java.math.BigDecimal.ZERO, "ALL", null)),
+                null);
+        Map<Long, SkuMarginCheckItem> marginBySkuId = new LinkedHashMap<>();
+        if (baselineMargins != null && baselineMargins.items() != null) {
+            for (SkuMarginCheckItem item : baselineMargins.items()) {
+                marginBySkuId.put(item.skuId(), item);
+            }
+        }
+
         // 1. Latest Inventory Advisor snapshot
         AdvisorSnapshotResponse snapshot = safeCall(() -> inventoryAdvisorService.getLatestSnapshot(tenantId), null);
         if (snapshot != null) {
@@ -115,7 +130,11 @@ public class AiContextBuilder {
             snapBlock.put("includeCalendarUplift", snapshot.includeCalendarUplift());
             snapBlock.put("partialHistory", snapshot.partialHistory());
             snapBlock.put("summary", snapshot.summary());
-            snapBlock.put("selectedSkus", selectRelevantSkus(snapshot.products(), userMessage));
+            snapBlock.put("selectedSkus", selectRelevantSkus(snapshot.products(), userMessage, marginBySkuId));
+            List<Map<String, Object>> slowMovers = selectSlowMovingSkus(snapshot.products(), marginBySkuId);
+            if (!slowMovers.isEmpty()) {
+                snapBlock.put("slowMovingSkus", slowMovers);
+            }
             pack.put("inventoryAdvisorSnapshot", snapBlock);
         } else {
             pack.put("inventoryAdvisorSnapshot", "NONE_CREATED_YET");
@@ -180,7 +199,8 @@ public class AiContextBuilder {
         calendarBlock.put("recent30Days", recent.stream().limit(6).map(this::summarizeEvent).toList());
         pack.put("salesCalendar", calendarBlock);
 
-        // 5. Phase 2: Live marketplace promotions, conversion/engagement, reviews, return reasons, & fee rate
+        // 5. Phase 2+: Live marketplace promotions, conversion/engagement, reviews, return hotspots, & per-channel fee rates
+        Map<String, Object> diagBlock = new LinkedHashMap<>();
         if (promoInternalClient != null) {
             List<LivePromotionItem> livePromos = safeCall(() -> promoInternalClient.fetchLivePromotions(tenantId), List.of());
             if (!livePromos.isEmpty()) {
@@ -200,7 +220,6 @@ public class AiContextBuilder {
             }
 
             EngagementEnvelope engagement = safeCall(() -> promoInternalClient.fetchEngagement(tenantId), EngagementEnvelope.empty());
-            Map<String, Object> diagBlock = new LinkedHashMap<>();
             if (!engagement.items().isEmpty()) {
                 diagBlock.put("shopeeProductMetrics", engagement.items().stream().limit(8).toList());
             }
@@ -228,14 +247,29 @@ public class AiContextBuilder {
                     diagBlock.put("orderOutcomeReasons30d", reasons);
                 }
             }
+        }
+
+        List<Map<String, Object>> returnHotspots = loadSkuReturnCancelHotspots30d(tenantId, todayVn);
+        if (!returnHotspots.isEmpty()) {
+            diagBlock.put("skuReturnCancelHotspots30d", returnHotspots);
+        }
+
+        if (baselineMargins != null) {
+            diagBlock.put("avgPlatformFeeRatePct", baselineMargins.avgPlatformFeeRatePct());
+            diagBlock.put("avgPlatformFeeRateSource", baselineMargins.feeRateSource());
+            diagBlock.put("shopeeFeeRatePct", baselineMargins.shopeeFeeRatePct());
+            diagBlock.put("shopeeFeeRateSource", baselineMargins.shopeeFeeRateSource());
+            diagBlock.put("tiktokFeeRatePct", baselineMargins.tiktokFeeRatePct());
+            diagBlock.put("tiktokFeeRateSource", baselineMargins.tiktokFeeRateSource());
+        } else {
             var feeRate = safeCall(() -> inventoryAdvisorService.computeAveragePlatformFeeRate(tenantId), null);
             if (feeRate != null) {
                 diagBlock.put("avgPlatformFeeRatePct", feeRate.feeRatePct());
                 diagBlock.put("avgPlatformFeeRateSource", feeRate.source());
             }
-            if (!diagBlock.isEmpty()) {
-                pack.put("conversionReviewsAndMargin", diagBlock);
-            }
+        }
+        if (!diagBlock.isEmpty()) {
+            pack.put("conversionReviewsAndMargin", diagBlock);
         }
 
         String contextJson = serializeBounded(pack);
@@ -244,7 +278,9 @@ public class AiContextBuilder {
         return new BuiltContext(systemInstruction, activeSnapshotId, meta);
     }
 
-    private List<Map<String, Object>> selectRelevantSkus(List<SkuAdvisorRecommendation> products, String userMessage) {
+    private List<Map<String, Object>> selectRelevantSkus(List<SkuAdvisorRecommendation> products,
+                                                         String userMessage,
+                                                         Map<Long, SkuMarginCheckItem> marginBySkuId) {
         if (products == null || products.isEmpty()) {
             return List.of();
         }
@@ -294,9 +330,53 @@ public class AiContextBuilder {
             if (p.appliedEventNames() != null && !p.appliedEventNames().isEmpty()) {
                 m.put("appliedEvents", p.appliedEventNames());
             }
+            SkuMarginCheckItem margin = marginBySkuId != null ? marginBySkuId.get(p.skuId()) : null;
+            if (margin != null) {
+                if (margin.costPrice() != null) m.put("costPriceVnd", margin.costPrice());
+                appendChannelEconomics(m, "shopee", margin.shopee());
+                appendChannelEconomics(m, "tiktok", margin.tiktok());
+            } else if (p.costPrice() != null) {
+                m.put("costPriceVnd", p.costPrice());
+            }
             out.add(m);
         }
         return out;
+    }
+
+    private List<Map<String, Object>> selectSlowMovingSkus(List<SkuAdvisorRecommendation> products,
+                                                           Map<Long, SkuMarginCheckItem> marginBySkuId) {
+        if (products == null || products.isEmpty()) {
+            return List.of();
+        }
+        return products.stream()
+                .filter(p -> p.available() >= 10 && p.suggestedReorderQty() == 0 && p.baselineVelocity() <= 0.5)
+                .sorted(java.util.Comparator.comparingDouble(SkuAdvisorRecommendation::baselineVelocity)
+                        .thenComparing(SkuAdvisorRecommendation::available, java.util.Comparator.reverseOrder()))
+                .limit(5)
+                .map(p -> {
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("sku", p.skuCode());
+                    m.put("name", p.name());
+                    m.put("available", p.available());
+                    m.put("unitsSold", p.unitsSold());
+                    m.put("coverDays", p.coverDays());
+                    SkuMarginCheckItem margin = marginBySkuId != null ? marginBySkuId.get(p.skuId()) : null;
+                    if (margin != null) {
+                        if (margin.costPrice() != null) m.put("costPriceVnd", margin.costPrice());
+                        if (margin.maxSafeDiscountPct() != null) m.put("maxSafeDiscountPct", margin.maxSafeDiscountPct());
+                    }
+                    return m;
+                })
+                .toList();
+    }
+
+    private static void appendChannelEconomics(Map<String, Object> target, String prefix, ChannelMarginDetail ch) {
+        if (ch == null || "NOT_LISTED".equals(ch.status()) || ch.listingPrice() == null) {
+            return;
+        }
+        target.put(prefix + "PriceVnd", ch.listingPrice());
+        if (ch.netMarginPct() != null) target.put(prefix + "MarginPct", ch.netMarginPct());
+        if (ch.maxSafeDiscountPct() != null) target.put(prefix + "MaxSafeDiscountPct", ch.maxSafeDiscountPct());
     }
 
     private Map<String, Object> summarizeChannel(SalesInsightsResponse.ChannelSalesInsights ch) {
@@ -321,8 +401,15 @@ public class AiContextBuilder {
         m.put("startDate", ev.startDate().toString());
         m.put("endDate", ev.endDate().toString());
         m.put("appliesTo", ev.appliesTo());
-        if (ev.expectedUpliftPct() != null) {
+        if (ev.effectiveUpliftPct() != null) {
+            m.put("effectiveUpliftPct", ev.effectiveUpliftPct());
+        } else if (ev.expectedUpliftPct() != null) {
             m.put("expectedUpliftPct", ev.expectedUpliftPct());
+        }
+        if (ev.prediction() != null) {
+            m.put("predictedUpliftPct", ev.prediction().predictedUpliftPct());
+            m.put("predictionConfidence", ev.prediction().confidence());
+            m.put("predictionSource", ev.prediction().source());
         }
         if (ev.discountPercent() != null) {
             m.put("discountPercent", ev.discountPercent());
@@ -359,9 +446,46 @@ public class AiContextBuilder {
                 10. Nếu có sản phẩm chưa đối chiếu SKU (unmappedUnits > 0), hãy nhắc nhẹ bằng tiếng Việt rằng vẫn còn sản phẩm chưa đối chiếu SKU nên số liệu theo từng SKU có thể chưa bao gồm phần này.
                 11. Không bao giờ khẳng định một sự kiện trên Lịch sale SmartOmni đã được đăng ký tự động trên Shopee Seller Center hoặc TikTok Shop Seller Center.
                 12. Nếu chưa có bản phân tích nào (NONE_CREATED_YET), hãy gợi ý chủ shop nhấn "Tạo phân tích" trước để có dữ liệu SKU đầy đủ.
+                13. Khi tư vấn có nên chạy sale hoặc giảm giá bao nhiêu %, hãy luôn phân tích RIÊNG giữa Shopee và TikTok Shop nếu hai sàn có giá bán, phí sàn hoặc mức giảm an toàn tối đa khác nhau; nếu SKU chưa có giá vốn, nhắc nhẹ chủ shop có thể nhập trực tiếp trong mục "Lợi nhuận & Định giá Sale".
 
                 MERCHANT_CONTEXT_PACK:
                 """ + contextJson;
+    }
+
+    private List<Map<String, Object>> loadSkuReturnCancelHotspots30d(Long tenantId, LocalDate todayVn) {
+        if (jdbc == null) return List.of();
+        try {
+            Instant from = todayVn.minusDays(29).atStartOfDay(VN_ZONE).toInstant();
+            String sql = """
+                    SELECT COALESCE(NULLIF(ps.sku_code, ''), NULLIF(oi.seller_sku, ''), 'UNMAPPED') AS sku_code,
+                           COALESCE(NULLIF(TRIM(CONCAT_WS(' · ', p.name, ps.variant_name)), ''), NULLIF(oi.product_name, ''), 'Sản phẩm') AS display_name,
+                           COALESCE(SUM(CASE WHEN LOWER(o.status::text) = 'cancelled' THEN COALESCE(oi.quantity, 0) ELSE 0 END), 0) AS cancelled_units,
+                           COALESCE(SUM(CASE WHEN LOWER(o.status::text) IN ('returned', 'refunded') THEN COALESCE(oi.quantity, 0) ELSE 0 END), 0) AS returned_units
+                    FROM order_items oi
+                    JOIN orders o ON o.id = oi.order_id AND o.tenant_id = oi.tenant_id
+                    LEFT JOIN product_skus ps ON ps.id = oi.sku_id AND ps.tenant_id = oi.tenant_id
+                    LEFT JOIN products p ON p.id = ps.product_id AND p.tenant_id = oi.tenant_id
+                    WHERE oi.tenant_id = :tenantId
+                      AND LOWER(o.status::text) IN ('cancelled', 'returned', 'refunded')
+                      AND COALESCE(o.marketplace_created_at, o.created_at) >= :from
+                    GROUP BY sku_code, display_name
+                    HAVING SUM(COALESCE(oi.quantity, 0)) > 0
+                    ORDER BY SUM(COALESCE(oi.quantity, 0)) DESC
+                    LIMIT 5
+                    """;
+            return jdbc.query(sql,
+                    new MapSqlParameterSource().addValue("tenantId", tenantId).addValue("from", Timestamp.from(from)),
+                    (rs, rowNum) -> {
+                        Map<String, Object> row = new LinkedHashMap<>();
+                        row.put("sku", rs.getString("sku_code"));
+                        row.put("name", rs.getString("display_name"));
+                        row.put("cancelledUnits", rs.getLong("cancelled_units"));
+                        row.put("returnedUnits", rs.getLong("returned_units"));
+                        return row;
+                    });
+        } catch (Exception ex) {
+            return List.of();
+        }
     }
 
     private Long loadStorefrontClicks30d(Long tenantId, LocalDate todayVn) {
