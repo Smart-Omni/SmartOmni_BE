@@ -150,6 +150,72 @@ class SalesCalendarServiceTest {
 
         assertEquals("JOIN", item.decision());
         assertEquals(new BigDecimal("60"), item.expectedUpliftPct());
+        assertEquals(new BigDecimal("60"), item.effectiveUpliftPct());
         verify(jdbc).update(contains("INSERT INTO sales_calendar_decisions"), any(SqlParameterSource.class));
+    }
+
+    @Test
+    void predictsDoubleDayUpliftFromPastOrderHistoryWithoutManualJoin() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        when(jdbc.query(anyString(), any(SqlParameterSource.class), any(RowMapper.class))).thenReturn(List.of());
+        doAnswer(inv -> {
+            String sql = inv.getArgument(0, String.class);
+            if (sql.contains("AS vn_date") && sql.contains("FROM order_items")) {
+                RowCallbackHandler rch = inv.getArgument(2);
+                for (int d = 1; d <= 31; d++) {
+                    LocalDate octDate = LocalDate.of(2026, 10, d);
+                    long units = (d == 10) ? 20L : 10L;
+                    ResultSet rsOct = mock(ResultSet.class);
+                    when(rsOct.getDate("vn_date")).thenReturn(Date.valueOf(octDate));
+                    when(rsOct.getLong("unit_cnt")).thenReturn(units);
+                    rch.processRow(rsOct);
+                }
+                for (int d = 1; d <= 29; d++) {
+                    LocalDate novDate = LocalDate.of(2026, 11, d);
+                    long novUnits = (d == 11) ? 16L : 10L;
+                    ResultSet rsNov = mock(ResultSet.class);
+                    when(rsNov.getDate("vn_date")).thenReturn(Date.valueOf(novDate));
+                    when(rsNov.getLong("unit_cnt")).thenReturn(novUnits);
+                    rch.processRow(rsNov);
+                }
+            }
+            return null;
+        }).when(jdbc).query(anyString(), any(SqlParameterSource.class), any(RowCallbackHandler.class));
+
+        SalesCalendarService service = new SalesCalendarService(jdbc, new PlatformCampaignCatalog(), FIXED_CLOCK);
+        CalendarMonthResponse dec = service.getMonth(1L, 2026, 12);
+
+        var double12 = dec.events().stream()
+                .filter(e -> "2026-double-12".equals(e.templateKey()))
+                .findFirst()
+                .orElseThrow();
+
+        assertNull(double12.expectedUpliftPct());
+        assertNotNull(double12.prediction());
+        assertEquals("HISTORICAL_SAME_TYPE", double12.prediction().source());
+        assertEquals("HIGH", double12.prediction().confidence());
+        assertTrue(double12.prediction().sampleEventCount() >= 2);
+        assertTrue(double12.effectiveUpliftPct().compareTo(new BigDecimal("65")) >= 0
+                && double12.effectiveUpliftPct().compareTo(new BigDecimal("90")) <= 0);
+    }
+
+    @Test
+    void fallsBackToColdStartBenchmarkWhenNoOrderHistoryExists() {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        when(jdbc.query(anyString(), any(SqlParameterSource.class), any(RowMapper.class))).thenReturn(List.of());
+
+        SalesCalendarService service = new SalesCalendarService(jdbc, new PlatformCampaignCatalog(), FIXED_CLOCK);
+        CalendarMonthResponse dec = service.getMonth(1L, 2026, 12);
+
+        var double12 = dec.events().stream()
+                .filter(e -> "2026-double-12".equals(e.templateKey()))
+                .findFirst()
+                .orElseThrow();
+
+        assertNull(double12.expectedUpliftPct());
+        assertNotNull(double12.prediction());
+        assertEquals("COLD_START_BENCHMARK", double12.prediction().source());
+        assertEquals("LOW", double12.prediction().confidence());
+        assertEquals(new BigDecimal("80.0"), double12.effectiveUpliftPct());
     }
 }
