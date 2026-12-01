@@ -33,7 +33,11 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Base64;
+import java.util.LinkedHashSet;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Tenant Admin flow for connecting one Shopee shop to a tenant.
@@ -221,12 +225,27 @@ public class ShopeeConnectionService {
                 || trimmed.startsWith("http://localhost:")
                 || trimmed.startsWith("http://127.0.0.1:")
                 || trimmed.startsWith("https://localhost:")
-                || trimmed.startsWith("https://127.0.0.1:")
-                || trimmed.startsWith("https://smartomni.vn/")
-                || trimmed.matches("^https://[a-zA-Z0-9.-]+\\.smartomni\\.vn(/.*)?$")) {
+                || trimmed.startsWith("https://127.0.0.1:")) {
             return trimmed;
         }
-        throw new BusinessException("Invalid redirect_uri. Allowed schemes: smartomni://, localhost, *.smartomni.vn",
+        Set<String> allowedDomains = new LinkedHashSet<>();
+        allowedDomains.add("smartomni.vn");
+        if (properties.getAllowedRedirectDomains() != null && !properties.getAllowedRedirectDomains().isBlank()) {
+            for (String raw : properties.getAllowedRedirectDomains().split(",")) {
+                String domain = raw.trim().toLowerCase(Locale.ROOT);
+                if (!domain.isEmpty()) {
+                    allowedDomains.add(domain);
+                }
+            }
+        }
+        for (String domain : allowedDomains) {
+            if (trimmed.equals("https://" + domain)
+                    || trimmed.startsWith("https://" + domain + "/")
+                    || trimmed.matches("^https://[a-zA-Z0-9.-]+\\." + Pattern.quote(domain) + "(/.*)?$")) {
+                return trimmed;
+            }
+        }
+        throw new BusinessException("Invalid redirect_uri. Allowed schemes: smartomni://, localhost, *." + String.join(", *.", allowedDomains),
                 HttpStatus.BAD_REQUEST, "INVALID_REDIRECT_URI");
     }
 
