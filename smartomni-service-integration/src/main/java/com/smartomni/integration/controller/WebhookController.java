@@ -44,6 +44,53 @@ public class WebhookController {
     private final RabbitTemplate rabbitTemplate;
     private final ObjectMapper objectMapper;
 
+    /**
+     * Global tenant-agnostic Shopee push webhook endpoint (matches real Shopee Open Platform
+     * partner-level callback URL). Resolves the owning tenant automatically from {@code shop_id}
+     * in the JSON payload, mirroring {@code TiktokWebhookController}.
+     */
+    @PostMapping("/shopee")
+    public ResponseEntity<String> receiveGlobalShopeeWebhook(
+            @RequestHeader(value = "Authorization", required = false) String authHeader,
+            @RequestHeader(value = "X-Signature", required = false) String xSignature,
+            HttpServletRequest request,
+            @RequestBody(required = false) String rawPayload) {
+
+        if (rawPayload == null || rawPayload.isBlank()) {
+            return ResponseEntity.badRequest().body("{\"error\":\"INVALID_JSON\",\"message\":\"Empty payload\"}");
+        }
+
+        String shopId;
+        try {
+            JsonNode root = objectMapper.readTree(rawPayload);
+            JsonNode shopNode = root.path("shop_id");
+            if (shopNode.isMissingNode() || shopNode.isNull() || shopNode.asText("").isBlank()) {
+                log.warn("Global Shopee webhook rejected: missing shop_id");
+                return ResponseEntity.badRequest().body("{\"error\":\"MISSING_SHOP_ID\",\"message\":\"Missing shop_id\"}");
+            }
+            shopId = shopNode.asText().trim();
+        } catch (Exception e) {
+            log.warn("Global Shopee webhook rejected: invalid JSON payload: {}", e.getMessage());
+            return ResponseEntity.badRequest().body("{\"error\":\"INVALID_JSON\",\"message\":\"Invalid JSON payload\"}");
+        }
+
+        MarketplaceConnection connection;
+        try (var scope = TenantContext.openScope(null, "super_admin", null)) {
+            connection = connectionRepository.findFirstByPlatformAndShopIdAndStatusNotOrderByIdAsc(
+                    MarketplaceConnection.Platform.SHOPEE,
+                    shopId,
+                    MarketplaceConnection.ConnectionStatus.DISCONNECTED
+            ).orElse(null);
+        }
+
+        if (connection == null || connection.getTenantId() == null) {
+            log.warn("Global Shopee webhook ignored: no active SHOPEE connection found for shop_id={}", shopId);
+            return ResponseEntity.status(404).body("{\"error\":\"UNKNOWN_SHOP\",\"message\":\"Unknown shop_id\"}");
+        }
+
+        return handleShopeeWebhook(connection.getTenantId(), connection, authHeader, xSignature, request, rawPayload);
+    }
+
     @PostMapping("/{tenantId}/{platform}")
     public ResponseEntity<String> receiveWebhook(@PathVariable Long tenantId,
                                                  @PathVariable String platform,
