@@ -67,8 +67,11 @@ public class ProductService {
         // FR-020: kiem tra gioi han SKU theo goi dich vu (Free toi da 100 SKU, Pro khong gioi han)
         assertSkuQuotaNotExceeded(tenantId, request.getSkus() != null ? request.getSkus().size() : 0);
 
-        // FR-019: kiem tra SKU trung trong pham vi Tenant
+        // FR-019: kiem tra SKU trung trong pham vi Tenant & gia von hop le
         for (var skuReq : request.getSkus()) {
+            if (skuReq.getCostPrice() != null && skuReq.getCostPrice().compareTo(java.math.BigDecimal.ZERO) < 0) {
+                throw new BusinessException("Giá vốn không được âm", HttpStatus.BAD_REQUEST, "INVALID_COST_PRICE");
+            }
             if (skuRepository.existsByTenantIdAndSkuCode(tenantId, skuReq.getSkuCode())) {
                 throw new BusinessException("SKU '" + skuReq.getSkuCode() + "' da ton tai trong he thong");
             }
@@ -88,10 +91,26 @@ public class ProductService {
             sku.setSkuCode(skuReq.getSkuCode());
             sku.setVariantName(skuReq.getVariantName());
             sku.setBasePrice(skuReq.getBasePrice());
+            sku.setCostPrice(skuReq.getCostPrice());
             skuRepository.save(sku);
         }
 
         return product;
+    }
+
+    @Transactional
+    public ProductSku updateSkuCostPrice(Long skuId, java.math.BigDecimal costPrice) {
+        Long tenantId = TenantContext.getTenantId();
+        if (tenantId == null) {
+            throw new BusinessException("Không tìm thấy thông tin tenant trong context", HttpStatus.UNAUTHORIZED, "TENANT_REQUIRED");
+        }
+        if (costPrice != null && costPrice.compareTo(java.math.BigDecimal.ZERO) < 0) {
+            throw new BusinessException("Giá vốn không được âm", HttpStatus.BAD_REQUEST, "INVALID_COST_PRICE");
+        }
+        ProductSku sku = skuRepository.findByIdAndTenantId(skuId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy SKU #" + skuId));
+        sku.setCostPrice(costPrice);
+        return skuRepository.save(sku);
     }
 
     public Product getProductOrThrow(Long productId) {

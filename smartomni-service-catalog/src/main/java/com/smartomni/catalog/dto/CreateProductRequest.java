@@ -28,5 +28,6 @@ public class CreateProductRequest {
         private String skuCode;
         private String variantName;
         private java.math.BigDecimal basePrice;
+        private java.math.BigDecimal costPrice;
     }
 }

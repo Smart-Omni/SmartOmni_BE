@@ -187,6 +187,7 @@ public class UnifiedCatalogService {
                         .skuCode(sku.getSkuCode())
                         .variantName(sku.getVariantName() != null ? sku.getVariantName() : "Standard")
                         .basePrice(sku.getBasePrice())
+                        .costPrice(sku.getCostPrice())
                         .availableQuantity(stockBySkuId.getOrDefault(sku.getId(), 0))
                         .shopeeMapping(shopeeDto)
                         .tiktokMapping(tiktokDto)

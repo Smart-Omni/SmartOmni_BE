@@ -13,6 +13,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.web.PageableDefault;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -81,5 +82,14 @@ public class ProductController {
     @GetMapping("/skus")
     public ApiResponse<List<ProductSku>> getSkusByProductIds(@RequestParam List<Long> productIds) {
         return ApiResponse.success(productService.getSkusByProductIds(productIds));
+    }
+
+    @PatchMapping("/skus/{skuId}/cost-price")
+    @PreAuthorize("hasAnyRole('TENANT_ADMIN', 'MANAGER')")
+    public ApiResponse<ProductSku> updateSkuCostPrice(
+            @PathVariable Long skuId,
+            @RequestBody(required = false) UpdateSkuCostPriceRequest request) {
+        java.math.BigDecimal costPrice = request != null ? request.costPrice() : null;
+        return ApiResponse.success("Đã cập nhật giá vốn SKU", productService.updateSkuCostPrice(skuId, costPrice));
     }
 }
