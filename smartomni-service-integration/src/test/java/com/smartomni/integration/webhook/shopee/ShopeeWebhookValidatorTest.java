@@ -57,6 +57,20 @@ class ShopeeWebhookValidatorTest {
     }
 
     @Test
+    @DisplayName("Validates signature when reverse proxy includes :80 or :443 in HTTPS request URL")
+    void isValidSignature_WithProxiedStandardPort_Succeeds() {
+        String publicUrl = "https://smartomni.ap.vn/webhook/shopee";
+        String proxiedUrl = "https://smartomni.ap.vn:80/webhook/shopee";
+        String uri = "/webhook/shopee";
+        String payload = "{\"code\":3,\"shop_id\":930100102,\"timestamp\":1793095200,\"data\":{\"ordersn\":\"241027SP01\"}}";
+
+        String expectedSig = validator.computeHmacSha256(publicUrl + "|" + payload, PARTNER_KEY);
+
+        assertTrue(validator.isValidSignature(expectedSig, proxiedUrl, uri, payload, null));
+        assertTrue(validator.isValidSignature(expectedSig, "https://smartomni.ap.vn:443/webhook/shopee", uri, payload, null));
+    }
+
+    @Test
     @DisplayName("Validates signature with Bearer or SHA256= prefix")
     void isValidSignature_WithPrefix_Succeeds() {
         String url = "http://localhost:8080/webhook/1/shopee";
