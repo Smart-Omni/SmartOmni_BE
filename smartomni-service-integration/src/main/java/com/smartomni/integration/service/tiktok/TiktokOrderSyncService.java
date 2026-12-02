@@ -39,6 +39,9 @@ public class TiktokOrderSyncService {
     private final com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService;
     private final com.smartomni.integration.scheduler.TiktokAftersalePollingScheduler aftersalePollingScheduler;
 
+    @org.springframework.beans.factory.annotation.Value("${smartomni.order-sync.return-settle-delay-ms:1500}")
+    private long returnSettleDelayMs = 0L;
+
     public TiktokOrderSyncService(TiktokOrderClient orderClient, TiktokOrderIngestionService ingestionService,
                                   TiktokTrackingEnricher trackingEnricher) {
         this(orderClient, ingestionService, trackingEnricher, null, null);
@@ -88,6 +91,13 @@ public class TiktokOrderSyncService {
         }
 
         if (aftersalePollingScheduler != null) {
+            if (enqueued > 0 && returnSettleDelayMs > 0) {
+                try {
+                    Thread.sleep(returnSettleDelayMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             try {
                 aftersalePollingScheduler.syncReturns(connection, fromDate, toDate);
             } catch (Exception ex) {
