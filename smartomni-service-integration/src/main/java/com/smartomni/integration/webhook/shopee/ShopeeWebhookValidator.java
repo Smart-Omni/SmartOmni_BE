@@ -81,6 +81,14 @@ public class ShopeeWebhookValidator {
             if (computedUrlSig.equalsIgnoreCase(cleanSignature)) {
                 return true;
             }
+            // Defense-in-depth behind multi-hop reverse proxies: strip default/mismatched :80 or :443 port
+            String normalizedUrl = stripStandardPort(requestUrl);
+            if (!normalizedUrl.equals(requestUrl)) {
+                String normalizedSig = computeHmacSha256(normalizedUrl + "|" + body, key);
+                if (normalizedSig.equalsIgnoreCase(cleanSignature)) {
+                    return true;
+                }
+            }
         }
 
         // Check path base: uri + "|" + body
@@ -141,6 +149,10 @@ public class ShopeeWebhookValidator {
             log.error("Failed to compute HMAC-SHA256", e);
             throw new RuntimeException("HMAC computation failed", e);
         }
+    }
+
+    private String stripStandardPort(String url) {
+        return url.replaceFirst("^(https?://[^/]+):(?:80|443)(?=/|$)", "$1");
     }
 
     private String cleanSignatureHeader(String header) {
