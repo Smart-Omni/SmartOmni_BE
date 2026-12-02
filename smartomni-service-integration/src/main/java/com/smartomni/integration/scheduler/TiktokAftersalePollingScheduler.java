@@ -96,9 +96,9 @@ public class TiktokAftersalePollingScheduler {
         return syncReturnsWindow(connection, from, to, true);
     }
 
-    private static final long DEFAULT_BACKFILL_SECONDS = 30L * 24 * 3600;
+    private static final long DEFAULT_BACKFILL_SECONDS = 90L * 24 * 3600;
 
-    /** Backfills returns for an explicit time window (defaults to last 30 days when null). */
+    /** Backfills returns for an explicit time window (defaults to last 90 days when null). */
     public int syncReturns(MarketplaceConnection connection, Long fromDate, Long toDate) {
         long to = toDate != null ? toDate : Instant.now().getEpochSecond();
         long from = fromDate != null ? fromDate : Math.max(0, to - DEFAULT_BACKFILL_SECONDS);
