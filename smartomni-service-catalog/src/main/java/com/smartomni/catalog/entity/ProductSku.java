@@ -25,4 +25,7 @@ public class ProductSku extends BaseTenantEntity {
 
     @Column(name = "base_price")
     private BigDecimal basePrice;
+
+    @Column(name = "cost_price")
+    private BigDecimal costPrice;
 }

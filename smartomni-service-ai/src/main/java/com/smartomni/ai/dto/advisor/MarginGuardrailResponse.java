@@ -4,21 +4,48 @@ import java.math.BigDecimal;
 import java.util.List;
 
 /**
- * Pre-sale margin guardrail request and response using SKU {@code cost_price}
- * and average marketplace fee rate from {@code order_finance_snapshots}.
+ * Per-channel pre-sale margin guardrail request and response using universal SKU {@code cost_price},
+ * channel-specific listing prices ({@code product_marketplace_links.platform_price}),
+ * and per-platform fee rates from {@code order_finance_snapshots}.
  */
 public record MarginGuardrailResponse(
+        String platform,
         BigDecimal discountPercent,
         BigDecimal avgPlatformFeeRatePct,
         String feeRateSource,
+        BigDecimal shopeeFeeRatePct,
+        String shopeeFeeRateSource,
+        BigDecimal tiktokFeeRatePct,
+        String tiktokFeeRateSource,
         int lossRiskCount,
         int lowMarginCount,
+        int safeCount,
         int missingCostCount,
         List<SkuMarginCheckItem> items
 ) {
     public record MarginCheckRequest(
             Long skuId,
-            BigDecimal discountPercent
+            BigDecimal discountPercent,
+            String platform,
+            BigDecimal customFeeRatePct
+    ) {
+        public MarginCheckRequest(Long skuId, BigDecimal discountPercent) {
+            this(skuId, discountPercent, "ALL", null);
+        }
+    }
+
+    public record ChannelMarginDetail(
+            String platform,
+            BigDecimal listingPrice,
+            String priceSource,
+            BigDecimal discountedPrice,
+            BigDecimal feeRatePct,
+            String feeRateSource,
+            BigDecimal estimatedFeeAmount,
+            BigDecimal netProfitPerUnit,
+            BigDecimal netMarginPct,
+            BigDecimal maxSafeDiscountPct,
+            String status
     ) {}
 
     public record SkuMarginCheckItem(
@@ -31,6 +58,9 @@ public record MarginGuardrailResponse(
             BigDecimal costPrice,
             BigDecimal netProfitPerUnit,
             BigDecimal netMarginPct,
-            String status
+            BigDecimal maxSafeDiscountPct,
+            String status,
+            ChannelMarginDetail shopee,
+            ChannelMarginDetail tiktok
     ) {}
 }

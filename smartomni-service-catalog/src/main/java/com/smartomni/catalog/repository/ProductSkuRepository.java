@@ -10,6 +10,7 @@ import java.util.Optional;
 public interface ProductSkuRepository extends JpaRepository<ProductSku, Long> {
     boolean existsByTenantIdAndSkuCode(Long tenantId, String skuCode);
     long countByTenantId(Long tenantId);
+    Optional<ProductSku> findByIdAndTenantId(Long id, Long tenantId);
     Optional<ProductSku> findByTenantIdAndSkuCode(Long tenantId, String skuCode); // dung cho upsert (UC-42/FR-085)
     List<ProductSku> findByProductId(Long productId);
     List<ProductSku> findByProductIdIn(List<Long> productIds);
