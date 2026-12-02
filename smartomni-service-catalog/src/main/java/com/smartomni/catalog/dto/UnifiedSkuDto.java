@@ -16,6 +16,7 @@ public class UnifiedSkuDto {
     private String skuCode;
     private String variantName;
     private BigDecimal basePrice;
+    private BigDecimal costPrice;
     private Integer availableQuantity;
     private MarketplaceMappingDto shopeeMapping;
     private MarketplaceMappingDto tiktokMapping;

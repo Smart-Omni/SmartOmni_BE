@@ -6,6 +6,7 @@ import com.smartomni.ai.dto.calendar.CalendarDecisionRequest;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.SeasonNote;
+import com.smartomni.ai.dto.calendar.CalendarMonthResponse.UpliftPrediction;
 import com.smartomni.ai.dto.calendar.EventImpactResponse;
 import com.smartomni.ai.dto.calendar.EventImpactResponse.TopEventSku;
 import com.smartomni.ai.dto.calendar.UpsertShopEventRequest;
@@ -52,6 +53,8 @@ public class SalesCalendarService {
 
     static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
     private static final BigDecimal MAX_UPLIFT = new BigDecimal("500");
+    private static final BigDecimal MAX_PREDICTED_UPLIFT = new BigDecimal("200.0");
+    private static final BigDecimal DEFAULT_SHOP_COLD_START_UPLIFT = new BigDecimal("30.0");
     private static final BigDecimal HUNDRED = new BigDecimal("100");
 
     private final NamedParameterJdbcTemplate jdbc;
@@ -91,6 +94,7 @@ public class SalesCalendarService {
         LocalDate monthStart = LocalDate.of(year, month, 1);
         LocalDate monthEnd = monthStart.withDayOfMonth(monthStart.lengthOfMonth());
 
+        UpliftPredictorContext predictorCtx = buildUpliftPredictorContext(tenantId, today);
         Map<String, DecisionRow> decisions = loadDecisionsByRange(tenantId, monthStart, monthEnd);
         List<CalendarEventItem> items = new ArrayList<>();
 
@@ -99,10 +103,10 @@ public class SalesCalendarService {
                 continue;
             }
             DecisionRow dec = decisions.get(tpl.templateKey());
-            items.add(toPlatformItem(tpl, dec, today));
+            items.add(toPlatformItem(tpl, dec, today, predictorCtx));
         }
 
-        List<CalendarEventItem> shopEvents = loadShopEvents(tenantId, monthStart, monthEnd, today);
+        List<CalendarEventItem> shopEvents = loadShopEvents(tenantId, monthStart, monthEnd, today, predictorCtx);
         items.addAll(shopEvents);
         items.addAll(loadLiveMarketplaceOverlay(tenantId, monthStart, monthEnd, today));
         items.sort(Comparator.comparing(CalendarEventItem::startDate)
@@ -260,7 +264,8 @@ public class SalesCalendarService {
         String normalized = req.decision().trim().toUpperCase(Locale.ROOT);
         if ("CLEAR".equals(normalized)) {
             clearDecision(tenantId, templateKey);
-            return toPlatformItem(tpl, null, todayVn());
+            LocalDate today = todayVn();
+            return toPlatformItem(tpl, null, today, buildUpliftPredictorContext(tenantId, today));
         }
         if (!"JOIN".equals(normalized) && !"SKIP".equals(normalized)) {
             throw new BusinessException("Quyết định phải là JOIN, SKIP hoặc CLEAR", HttpStatus.BAD_REQUEST, "INVALID_DECISION");
@@ -299,7 +304,8 @@ public class SalesCalendarService {
         jdbc.update(sql, params);
 
         DecisionRow row = new DecisionRow(tpl.templateKey(), normalized, uplift, notes);
-        return toPlatformItem(tpl, row, todayVn());
+        LocalDate today = todayVn();
+        return toPlatformItem(tpl, row, today, buildUpliftPredictorContext(tenantId, today));
     }
 
     @Transactional
@@ -426,6 +432,12 @@ public class SalesCalendarService {
     public List<CalendarEventItem> loadActiveEventsInRange(Long tenantId, LocalDate from, LocalDate to) {
         requireTenant(tenantId);
         LocalDate today = todayVn();
+        UpliftPredictorContext predictorCtx = buildUpliftPredictorContext(tenantId, today);
+        return loadActiveEventsInRangeInternal(tenantId, from, to, today, predictorCtx);
+    }
+
+    private List<CalendarEventItem> loadActiveEventsInRangeInternal(Long tenantId, LocalDate from, LocalDate to,
+                                                                    LocalDate today, UpliftPredictorContext predictorCtx) {
         List<CalendarEventItem> out = new ArrayList<>();
 
         String decSql = """
@@ -447,16 +459,21 @@ public class SalesCalendarService {
             LocalDate s = rs.getDate("start_date").toLocalDate();
             LocalDate e = rs.getDate("end_date").toLocalDate();
             TemplateEvent tpl = catalog.findByTemplateKey(tplKey).orElse(null);
-            BigDecimal uplift = rs.getBigDecimal("expected_uplift_pct");
-            if (uplift == null && tpl != null) {
-                uplift = tpl.defaultUpliftPct();
-            }
+            BigDecimal manualOverride = rs.getBigDecimal("expected_uplift_pct");
+            String kind = tpl != null ? tpl.kind() : "Lịch sàn";
+            BigDecimal coldStart = tpl != null ? tpl.defaultUpliftPct() : DEFAULT_SHOP_COLD_START_UPLIFT;
+            UpliftPrediction pred = predictorCtx != null
+                    ? predictForEvent("platform", tplKey, kind, null, coldStart, predictorCtx)
+                    : null;
+            BigDecimal effective = manualOverride != null
+                    ? manualOverride
+                    : (pred != null ? pred.predictedUpliftPct() : coldStart);
             out.add(new CalendarEventItem(
                     "platform:" + tplKey, null, tplKey, "platform",
                     rs.getString("event_name"),
                     rs.getString("platform"),
-                    tpl != null ? tpl.kind() : "Lịch sàn",
-                    null, s, e, null, uplift,
+                    kind,
+                    null, s, e, null, manualOverride, effective, pred,
                     "ALL", List.of(),
                     rs.getString("notes"),
                     "JOIN",
@@ -465,7 +482,7 @@ public class SalesCalendarService {
             ));
         });
 
-        out.addAll(loadShopEvents(tenantId, from, to, today));
+        out.addAll(loadShopEvents(tenantId, from, to, today, predictorCtx));
         out.sort(Comparator.comparing(CalendarEventItem::startDate));
         return out;
     }
@@ -537,7 +554,7 @@ public class SalesCalendarService {
 
     private Set<LocalDate> collectOtherActiveEventDates(Long tenantId, LocalDate from, LocalDate to, String excludeKey) {
         Set<LocalDate> days = new HashSet<>();
-        for (CalendarEventItem ev : loadActiveEventsInRange(tenantId, from, to)) {
+        for (CalendarEventItem ev : loadActiveEventsInRangeInternal(tenantId, from, to, todayVn(), null)) {
             if (ev.eventKey().equals(excludeKey)) {
                 continue;
             }
@@ -708,7 +725,8 @@ public class SalesCalendarService {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
-    private List<CalendarEventItem> loadShopEvents(Long tenantId, LocalDate from, LocalDate to, LocalDate today) {
+    private List<CalendarEventItem> loadShopEvents(Long tenantId, LocalDate from, LocalDate to,
+                                                   LocalDate today, UpliftPredictorContext predictorCtx) {
         String sql = """
                 SELECT id, name, discount_percent, start_date, end_date, UPPER(applies_to::text) AS applies_to,
                        event_source, platform, event_type, expected_uplift_pct, notes
@@ -741,7 +759,7 @@ public class SalesCalendarService {
         Map<Long, List<Long>> skuMap = loadPromotionItemSkus(rows.stream().map(ShopEventRow::id).toList());
         List<CalendarEventItem> out = new ArrayList<>(rows.size());
         for (ShopEventRow r : rows) {
-            out.add(toShopItem(r, skuMap.getOrDefault(r.id(), List.of()), today));
+            out.add(toShopItem(r, skuMap.getOrDefault(r.id(), List.of()), today, predictorCtx));
         }
         return out;
     }
@@ -771,7 +789,8 @@ public class SalesCalendarService {
             throw new ResourceNotFoundException("Không tìm thấy sự kiện shop #" + id);
         }
         Map<Long, List<Long>> skuMap = loadPromotionItemSkus(List.of(id));
-        return toShopItem(rows.get(0), skuMap.getOrDefault(id, List.of()), today);
+        UpliftPredictorContext predictorCtx = buildUpliftPredictorContext(tenantId, today);
+        return toShopItem(rows.get(0), skuMap.getOrDefault(id, List.of()), today, predictorCtx);
     }
 
     private Map<Long, List<Long>> loadPromotionItemSkus(List<Long> promotionIds) {
@@ -869,6 +888,18 @@ public class SalesCalendarService {
     }
 
     private CalendarEventItem toPlatformItem(TemplateEvent tpl, DecisionRow dec, LocalDate today) {
+        return toPlatformItem(tpl, dec, today, null);
+    }
+
+    private CalendarEventItem toPlatformItem(TemplateEvent tpl, DecisionRow dec, LocalDate today,
+                                             UpliftPredictorContext predictorCtx) {
+        BigDecimal manualOverride = dec != null ? dec.expectedUpliftPct() : null;
+        UpliftPrediction pred = predictorCtx != null
+                ? predictForEvent("platform", tpl.templateKey(), tpl.kind(), null, tpl.defaultUpliftPct(), predictorCtx)
+                : null;
+        BigDecimal effective = manualOverride != null
+                ? manualOverride
+                : (pred != null ? pred.predictedUpliftPct() : tpl.defaultUpliftPct());
         return new CalendarEventItem(
                 "platform:" + tpl.templateKey(),
                 null,
@@ -881,7 +912,9 @@ public class SalesCalendarService {
                 tpl.startDate(),
                 tpl.endDate(),
                 null,
-                dec != null && dec.expectedUpliftPct() != null ? dec.expectedUpliftPct() : tpl.defaultUpliftPct(),
+                manualOverride,
+                effective,
+                pred,
                 "ALL",
                 List.of(),
                 dec != null ? dec.notes() : null,
@@ -891,7 +924,15 @@ public class SalesCalendarService {
         );
     }
 
-    private CalendarEventItem toShopItem(ShopEventRow r, List<Long> skuIds, LocalDate today) {
+    private CalendarEventItem toShopItem(ShopEventRow r, List<Long> skuIds, LocalDate today,
+                                         UpliftPredictorContext predictorCtx) {
+        BigDecimal manualOverride = r.expectedUpliftPct();
+        UpliftPrediction pred = predictorCtx != null
+                ? predictForEvent("shop", null, "Sự kiện shop", r.eventType(), DEFAULT_SHOP_COLD_START_UPLIFT, predictorCtx)
+                : null;
+        BigDecimal effective = manualOverride != null
+                ? manualOverride
+                : (pred != null ? pred.predictedUpliftPct() : DEFAULT_SHOP_COLD_START_UPLIFT);
         return new CalendarEventItem(
                 "shop:" + r.id(),
                 r.id(),
@@ -904,7 +945,9 @@ public class SalesCalendarService {
                 r.startDate(),
                 r.endDate(),
                 r.discountPercent(),
-                r.expectedUpliftPct(),
+                manualOverride,
+                effective,
+                pred,
                 r.appliesTo(),
                 skuIds,
                 r.notes(),
@@ -912,6 +955,326 @@ public class SalesCalendarService {
                 r.endDate().isBefore(today),
                 !today.isBefore(r.startDate()) && !today.isAfter(r.endDate())
         );
+    }
+
+    /**
+     * Loads a single bounded daily-units aggregate over the past 365 days plus past shop events,
+     * enabling 3-tier order-history uplift prediction across all events in a calendar view.
+     */
+    private UpliftPredictorContext buildUpliftPredictorContext(Long tenantId, LocalDate today) {
+        LocalDate fromDate = today.minusDays(365);
+        Instant from = fromDate.atStartOfDay(VN_ZONE).toInstant();
+        Instant to = today.plusDays(1).atStartOfDay(VN_ZONE).toInstant();
+
+        Map<LocalDate, Long> dailyUnits = new HashMap<>();
+        String dailySql = """
+                SELECT (COALESCE(o.marketplace_created_at, o.created_at) AT TIME ZONE 'Asia/Ho_Chi_Minh')::date AS vn_date,
+                       COALESCE(SUM(COALESCE(oi.quantity, 0)), 0) AS unit_cnt
+                FROM order_items oi
+                JOIN orders o ON o.id = oi.order_id AND o.tenant_id = oi.tenant_id
+                WHERE oi.tenant_id = :tenantId
+                  AND LOWER(o.status::text) NOT IN ('cancelled', 'pending')
+                  AND COALESCE(o.marketplace_created_at, o.created_at) >= :from
+                  AND COALESCE(o.marketplace_created_at, o.created_at) < :to
+                GROUP BY vn_date
+                """;
+        try {
+            jdbc.query(dailySql,
+                    new MapSqlParameterSource()
+                            .addValue("tenantId", tenantId)
+                            .addValue("from", Timestamp.from(from))
+                            .addValue("to", Timestamp.from(to)),
+                    rs -> {
+                        Date dt = rs.getDate("vn_date");
+                        if (dt != null) {
+                            dailyUnits.put(dt.toLocalDate(), rs.getLong("unit_cnt"));
+                        }
+                    });
+        } catch (Exception ignored) {
+            // Keep empty map when order tables unavailable in minimal unit mocks
+        }
+
+        List<PastEventWindow> pastWindows = new ArrayList<>();
+        Set<LocalDate> allEventDates = new HashSet<>();
+
+        int currentYear = today.getYear();
+        for (int yr : new int[]{currentYear - 1, currentYear}) {
+            for (TemplateEvent tpl : catalog.platformEvents(yr)) {
+                if (tpl.endDate().isBefore(fromDate) || !tpl.endDate().isBefore(today)) {
+                    continue;
+                }
+                String bucket = classifyBucket("platform", tpl.templateKey(), tpl.kind(), null);
+                pastWindows.add(new PastEventWindow(bucket, tpl.name(), tpl.startDate(), tpl.endDate()));
+                markDates(allEventDates, tpl.startDate(), tpl.endDate());
+            }
+        }
+
+        // Include past shop events from promotion_events
+        try {
+            String pastShopSql = """
+                    SELECT name, event_type, start_date, end_date
+                    FROM promotion_events
+                    WHERE tenant_id = :tenantId
+                      AND end_date >= :fromDate
+                      AND end_date < :today
+                    ORDER BY start_date DESC
+                    """;
+            jdbc.query(pastShopSql,
+                    new MapSqlParameterSource()
+                            .addValue("tenantId", tenantId)
+                            .addValue("fromDate", Date.valueOf(fromDate))
+                            .addValue("today", Date.valueOf(today)),
+                    rs -> {
+                        Date s = rs.getDate("start_date");
+                        Date e = rs.getDate("end_date");
+                        if (s != null && e != null) {
+                            LocalDate start = s.toLocalDate();
+                            LocalDate end = e.toLocalDate();
+                            String bucket = classifyBucket("shop", null, "Sự kiện shop", rs.getString("event_type"));
+                            pastWindows.add(new PastEventWindow(bucket, rs.getString("name"), start, end));
+                            markDates(allEventDates, start, end);
+                        }
+                    });
+        } catch (Exception ignored) {
+            // Safe fallback for minimal mocks
+        }
+
+        // Compute recent clean baseline daily units (last 30d non-event days, up to 14 days)
+        LocalDate earliestOrderDate = dailyUnits.keySet().stream().min(LocalDate::compareTo).orElse(null);
+        int historySpanDays = earliestOrderDate != null
+                ? (int) Math.max(1L, ChronoUnit.DAYS.between(earliestOrderDate, today) + 1)
+                : 0;
+
+        BigDecimal recentBaselineDailyUnits = computeCleanBaselineUnits(dailyUnits, allEventDates, today, earliestOrderDate);
+
+        // Precompute Tier 1 weighted historical uplift per bucket
+        Map<String, BucketHistoricalStats> historicalByBucket = new HashMap<>();
+        Map<String, List<PastEventWindow>> groupedWindows = new HashMap<>();
+        for (PastEventWindow w : pastWindows) {
+            groupedWindows.computeIfAbsent(w.bucket(), k -> new ArrayList<>()).add(w);
+        }
+
+        for (Map.Entry<String, List<PastEventWindow>> entry : groupedWindows.entrySet()) {
+            List<PastEventWindow> windows = entry.getValue();
+            windows.sort(Comparator.comparing(PastEventWindow::endDate).reversed());
+
+            double weightedSum = 0.0;
+            double totalWeight = 0.0;
+            int sampleCount = 0;
+            List<String> sampleNames = new ArrayList<>();
+
+            for (PastEventWindow w : windows) {
+                if (earliestOrderDate == null || w.endDate().isBefore(earliestOrderDate)) {
+                    continue;
+                }
+                long eventUnits = sumUnits(dailyUnits, w.startDate(), w.endDate());
+                if (eventUnits <= 0) {
+                    continue;
+                }
+                int eventDays = (int) ChronoUnit.DAYS.between(w.startDate(), w.endDate()) + 1;
+                double eventDaily = eventUnits / (double) eventDays;
+                BigDecimal baselineBd = computeCleanBaselineUnits(dailyUnits, allEventDates, w.startDate(), earliestOrderDate);
+                double baselineDaily = baselineBd != null ? baselineBd.doubleValue() : 0.0;
+                if (baselineDaily <= 0.0) {
+                    continue;
+                }
+                double rawUplift = ((eventDaily - baselineDaily) / baselineDaily) * 100.0;
+                double clamped = Math.max(0.0, Math.min(MAX_PREDICTED_UPLIFT.doubleValue(), rawUplift));
+                long daysAgo = Math.max(1L, ChronoUnit.DAYS.between(w.endDate(), today));
+                double weight = Math.max(0.4, 1.0 - (daysAgo / 400.0));
+                weightedSum += clamped * weight;
+                totalWeight += weight;
+                sampleCount++;
+                if (sampleNames.size() < 4 && !sampleNames.contains(w.name())) {
+                    sampleNames.add(w.name());
+                }
+            }
+
+            if (sampleCount > 0 && totalWeight > 0.0) {
+                BigDecimal avg = BigDecimal.valueOf(weightedSum / totalWeight)
+                        .setScale(1, RoundingMode.HALF_UP)
+                        .max(BigDecimal.ZERO)
+                        .min(MAX_PREDICTED_UPLIFT);
+                historicalByBucket.put(entry.getKey(), new BucketHistoricalStats(avg, sampleCount, sampleNames));
+            }
+        }
+
+        // Precompute Tier 2 store peak-day ratio (p90 vs median across active days in last 90d)
+        BigDecimal storePeakRawUpliftPct = null;
+        if (historySpanDays >= 30) {
+            LocalDate p90Start = today.minusDays(90);
+            List<Long> recentPositiveDays = dailyUnits.entrySet().stream()
+                    .filter(e -> !e.getKey().isBefore(p90Start) && e.getKey().isBefore(today) && e.getValue() > 0)
+                    .map(Map.Entry::getValue)
+                    .sorted()
+                    .toList();
+            if (recentPositiveDays.size() >= 10) {
+                double median = percentile(recentPositiveDays, 0.50);
+                double p90 = percentile(recentPositiveDays, 0.90);
+                if (median > 0.0) {
+                    double ratioPct = Math.max(15.0, Math.min(150.0, ((p90 - median) / median) * 100.0));
+                    storePeakRawUpliftPct = BigDecimal.valueOf(ratioPct).setScale(1, RoundingMode.HALF_UP);
+                }
+            }
+        }
+
+        return new UpliftPredictorContext(historySpanDays, recentBaselineDailyUnits, historicalByBucket, storePeakRawUpliftPct);
+    }
+
+    private UpliftPrediction predictForEvent(String source, String templateKey, String kind, String eventType,
+                                             BigDecimal coldStartDefault, UpliftPredictorContext ctx) {
+        String bucket = classifyBucket(source, templateKey, kind, eventType);
+        BigDecimal baselineDaily = ctx.recentBaselineDailyUnits();
+
+        // Tier 1: Same-type historical events from actual order history
+        BucketHistoricalStats hist = ctx.historicalByBucket().get(bucket);
+        if (hist != null && hist.sampleCount() > 0) {
+            String confidence = hist.sampleCount() >= 2 ? "HIGH" : "MEDIUM";
+            return new UpliftPrediction(
+                    hist.weightedUpliftPct(),
+                    confidence,
+                    "HISTORICAL_SAME_TYPE",
+                    hist.sampleCount(),
+                    hist.sampleNames(),
+                    baselineDaily,
+                    estimateDailyUnits(baselineDaily, hist.weightedUpliftPct())
+            );
+        }
+
+        // Tier 2: Store observed peak-day profile (>= 30 days history)
+        if (ctx.storePeakRawUpliftPct() != null) {
+            double tierScale = switch (bucket) {
+                case "DOUBLE_DAY" -> 1.0;
+                case "PAYDAY", "MID_MONTH", "FIRST_OF_MONTH" -> 0.60;
+                default -> 0.75;
+            };
+            BigDecimal scaled = ctx.storePeakRawUpliftPct()
+                    .multiply(BigDecimal.valueOf(tierScale))
+                    .setScale(1, RoundingMode.HALF_UP)
+                    .max(new BigDecimal("10.0"))
+                    .min(new BigDecimal("150.0"));
+            return new UpliftPrediction(
+                    scaled,
+                    "MEDIUM",
+                    "STORE_PEAK_PROFILE",
+                    0,
+                    List.of(),
+                    baselineDaily,
+                    estimateDailyUnits(baselineDaily, scaled)
+            );
+        }
+
+        // Tier 3: Cold-start benchmark prior
+        BigDecimal prior = (coldStartDefault != null ? coldStartDefault : DEFAULT_SHOP_COLD_START_UPLIFT)
+                .setScale(1, RoundingMode.HALF_UP);
+        return new UpliftPrediction(
+                prior,
+                "LOW",
+                "COLD_START_BENCHMARK",
+                0,
+                List.of(),
+                baselineDaily,
+                estimateDailyUnits(baselineDaily, prior)
+        );
+    }
+
+    static String classifyBucket(String source, String templateKey, String kind, String eventType) {
+        if ("shop".equalsIgnoreCase(source)) {
+            return "SHOP:" + (eventType != null && !eventType.isBlank() ? eventType.trim() : "Khuyến mãi riêng");
+        }
+        String key = templateKey != null ? templateKey.toLowerCase(Locale.ROOT) : "";
+        if (key.contains("-double-") || key.contains("-mid-year") || key.contains("-1212-") || "Chiến dịch lớn".equals(kind)) {
+            return "DOUBLE_DAY";
+        }
+        if (key.contains("-payday-") || key.endsWith("-25")) {
+            return "PAYDAY";
+        }
+        if (key.contains("-mid-") || key.endsWith("-15")) {
+            return "MID_MONTH";
+        }
+        if (key.endsWith("-1")) {
+            return "FIRST_OF_MONTH";
+        }
+        if ("Theo mùa".equals(kind)) {
+            return "SEASONAL";
+        }
+        return "PLATFORM_OTHER";
+    }
+
+    private static BigDecimal computeCleanBaselineUnits(Map<LocalDate, Long> dailyUnits, Set<LocalDate> allEventDates,
+                                                        LocalDate referenceStart, LocalDate earliestOrderDate) {
+        if (earliestOrderDate == null || !referenceStart.isAfter(earliestOrderDate)) {
+            return null;
+        }
+        LocalDate searchEnd = referenceStart.minusDays(1);
+        LocalDate searchStart = referenceStart.minusDays(30);
+        if (searchStart.isBefore(earliestOrderDate)) {
+            searchStart = earliestOrderDate;
+        }
+        List<LocalDate> baselineDays = new ArrayList<>();
+        LocalDate cursor = searchEnd;
+        while (!cursor.isBefore(searchStart) && baselineDays.size() < 14) {
+            if (!allEventDates.contains(cursor)) {
+                baselineDays.add(cursor);
+            }
+            cursor = cursor.minusDays(1);
+        }
+        if (baselineDays.size() < 3) {
+            baselineDays.clear();
+            cursor = searchEnd;
+            while (!cursor.isBefore(searchStart) && baselineDays.size() < 14) {
+                baselineDays.add(cursor);
+                cursor = cursor.minusDays(1);
+            }
+        }
+        if (baselineDays.isEmpty()) {
+            return null;
+        }
+        long sum = 0;
+        for (LocalDate d : baselineDays) {
+            sum += dailyUnits.getOrDefault(d, 0L);
+        }
+        if (sum <= 0) {
+            return null;
+        }
+        return BigDecimal.valueOf(sum)
+                .divide(BigDecimal.valueOf(baselineDays.size()), 1, RoundingMode.HALF_UP);
+    }
+
+    private static BigDecimal estimateDailyUnits(BigDecimal baselineDaily, BigDecimal upliftPct) {
+        if (baselineDaily == null || upliftPct == null) {
+            return null;
+        }
+        BigDecimal factor = BigDecimal.ONE.add(upliftPct.divide(HUNDRED, 4, RoundingMode.HALF_UP));
+        return baselineDaily.multiply(factor).setScale(1, RoundingMode.HALF_UP);
+    }
+
+    private static long sumUnits(Map<LocalDate, Long> dailyUnits, LocalDate start, LocalDate end) {
+        long sum = 0L;
+        LocalDate c = start;
+        while (!c.isAfter(end)) {
+            sum += dailyUnits.getOrDefault(c, 0L);
+            c = c.plusDays(1);
+        }
+        return sum;
+    }
+
+    private static void markDates(Set<LocalDate> set, LocalDate start, LocalDate end) {
+        LocalDate c = start;
+        while (!c.isAfter(end)) {
+            set.add(c);
+            c = c.plusDays(1);
+        }
+    }
+
+    private static double percentile(List<Long> sorted, double q) {
+        if (sorted.isEmpty()) return 0.0;
+        double idx = q * (sorted.size() - 1);
+        int lo = (int) Math.floor(idx);
+        int hi = (int) Math.ceil(idx);
+        if (lo == hi) return sorted.get(lo);
+        double frac = idx - lo;
+        return sorted.get(lo) * (1.0 - frac) + sorted.get(hi) * frac;
     }
 
     private static String normalizePlatform(String raw) {
@@ -989,4 +1352,15 @@ public class SalesCalendarService {
     ) {}
 
     private record DailyOrderStats(long orders, long units, BigDecimal revenue) {}
+
+    private record PastEventWindow(String bucket, String name, LocalDate startDate, LocalDate endDate) {}
+
+    private record BucketHistoricalStats(BigDecimal weightedUpliftPct, int sampleCount, List<String> sampleNames) {}
+
+    private record UpliftPredictorContext(
+            int historySpanDays,
+            BigDecimal recentBaselineDailyUnits,
+            Map<String, BucketHistoricalStats> historicalByBucket,
+            BigDecimal storePeakRawUpliftPct
+    ) {}
 }

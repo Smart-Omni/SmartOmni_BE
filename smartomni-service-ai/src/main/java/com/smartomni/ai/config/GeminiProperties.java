@@ -18,7 +18,7 @@ public class GeminiProperties {
     private String apiKey = "";
     private String model = "gemini-3.5-flash-lite";
     private String baseUrl = "https://generativelanguage.googleapis.com";
-    private int timeoutSeconds = 30;
+    private int timeoutSeconds = 45;
     private double temperature = 0.25;
-    private int maxOutputTokens = 1200;
+    private int maxOutputTokens = 3072;
 }

@@ -171,7 +171,7 @@ class DatabaseMigrationTest {
             for (var future : futures) {
                 applied += future.get(60, java.util.concurrent.TimeUnit.SECONDS);
             }
-            assertEquals(35, applied);
+            assertEquals(36, applied);
         } finally {
             start.countDown();
             executor.shutdownNow();
@@ -186,7 +186,8 @@ class DatabaseMigrationTest {
                     "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace AND typtype='e'"));
             assertTrue(count(admin,
                     "SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'") > 50);
-            assertEquals(35, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(36, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='product_skus' AND column_name='cost_price' AND is_nullable='YES'"));
             assertEquals(5, count(admin,
                     "SELECT count(*) FROM pg_class WHERE relname IN ('sales_calendar_decisions','ai_planning_configs','ai_advisor_snapshots','ai_conversations','ai_messages') AND relrowsecurity AND relforcerowsecurity"));
             assertEquals(1, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='users' AND column_name='token_version' AND is_nullable='NO'"));
@@ -556,13 +557,13 @@ class DatabaseMigrationTest {
             invitationsBefore = count(admin, "SELECT count(*) FROM staff_invitations");
         }
 
-        assertEquals(15, flyway(url).migrate().migrationsExecuted);
+        assertEquals(16, flyway(url).migrate().migrationsExecuted);
 
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(usersBefore, count(admin, "SELECT count(*) FROM users"));
             assertEquals(historyBefore, count(admin, "SELECT count(*) FROM order_status_history"));
             assertEquals(invitationsBefore, count(admin, "SELECT count(*) FROM staff_invitations"));
-            assertEquals(35, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(36, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@a.test'"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@b.test'"));
             assertEquals(3, count(admin, "SELECT count(*) FROM users WHERE role='manager'"));
@@ -644,7 +645,7 @@ class DatabaseMigrationTest {
         assertThrows(FlywayException.class, invalid::migrate);
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(0, count(admin, "SELECT count(*) FROM pg_tables WHERE tablename='should_rollback'"));
-            assertEquals(35, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(36, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
         }
     }
 
@@ -668,7 +669,7 @@ class DatabaseMigrationTest {
         Flyway baseline = Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
                 .defaultSchema("public").baselineVersion("5").load();
         baseline.baseline();
-        assertEquals(30, flyway(url).migrate().migrationsExecuted);
+        assertEquals(31, flyway(url).migrate().migrationsExecuted);
         try (var context = boot(url)) {
             assertNotNull(context.getBean(EntityManagerFactory.class));
         }
@@ -897,6 +898,30 @@ class DatabaseMigrationTest {
             assertEquals(1, count(app, "SELECT count(*) FROM ai_messages"));
             assertThrows(Exception.class, () -> execute(app,
                     "INSERT INTO ai_conversations(tenant_id,user_id,title) VALUES (2,10,'Cross tenant')"));
+            app.rollback();
+        }
+    }
+
+    @Test
+    void v36BackfillsSkuCostPriceUnderRlsAndRejectsNegativeValues() throws Exception {
+        String url = newDatabase();
+        Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
+                .defaultSchema("public").target("35").load().migrate();
+        try (Connection admin = connect(url, "postgres")) {
+            execute(admin, "INSERT INTO tenants(name,subdomain) VALUES ('Shop Cost','shop-cost')");
+            execute(admin, "INSERT INTO products(tenant_id,name) VALUES (1,'Áo sơ mi')");
+            execute(admin, "INSERT INTO product_skus(tenant_id,product_id,sku_code,base_price) VALUES (1,1,'SKU-COST-1',250000)");
+            execute(admin, "INSERT INTO ai_planning_configs(tenant_id,sku_id,lead_time_days,safety_stock_days,moq,cost_price) "
+                    + "VALUES (1,NULL,7,3,1,99999),(1,1,7,3,1,125000)");
+        }
+        assertEquals(1, flyway(url).migrate().migrationsExecuted);
+        try (Connection app = connect(url, "smartomni_app")) {
+            app.setAutoCommit(false);
+            RlsSession.set(app, "app.tenant_id", "1");
+            RlsSession.set(app, "app.user_role", "tenant_admin");
+            assertEquals("125000.00", string(app, "SELECT cost_price::text FROM product_skus WHERE sku_code='SKU-COST-1'"));
+            assertThrows(Exception.class, () -> execute(app,
+                    "UPDATE product_skus SET cost_price = -1 WHERE sku_code='SKU-COST-1'"));
             app.rollback();
         }
     }

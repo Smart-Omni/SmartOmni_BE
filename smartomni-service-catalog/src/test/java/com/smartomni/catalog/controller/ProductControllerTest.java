@@ -26,6 +26,7 @@ import java.util.List;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -204,6 +205,47 @@ class ProductControllerTest {
                 .andExpect(jsonPath("$.message").value("Trường sắp xếp không hợp lệ: string"));
 
         verify(productRepository, never()).findByTenantId(any(), any());
+    }
+
+    @Test
+    @DisplayName("PATCH /api/v1/products/skus/{skuId}/cost-price: cập nhật giá vốn hợp lệ và cho phép xóa (null)")
+    void updateSkuCostPrice_ValidAndClear_Success() throws Exception {
+        TenantContext.setTenantId(1L);
+        ProductSku sku = new ProductSku();
+        sku.setId(42L);
+        sku.setTenantId(1L);
+        sku.setSkuCode("SKU-42");
+        sku.setBasePrice(new BigDecimal("200000"));
+
+        when(skuRepository.findByIdAndTenantId(42L, 1L)).thenReturn(java.util.Optional.of(sku));
+        when(skuRepository.save(any(ProductSku.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        mockMvc.perform(patch("/api/v1/products/skus/42/cost-price")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"costPrice\": 85000}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.success").value(true))
+                .andExpect(jsonPath("$.data.costPrice").value(85000));
+
+        mockMvc.perform(patch("/api/v1/products/skus/42/cost-price")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"costPrice\": null}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.costPrice").doesNotExist());
+    }
+
+    @Test
+    @DisplayName("PATCH /api/v1/products/skus/{skuId}/cost-price: giá vốn âm trả về 400 INVALID_COST_PRICE")
+    void updateSkuCostPrice_Negative_Returns400() throws Exception {
+        TenantContext.setTenantId(1L);
+
+        mockMvc.perform(patch("/api/v1/products/skus/42/cost-price")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"costPrice\": -5000}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_COST_PRICE"));
+
+        verify(skuRepository, never()).save(any());
     }
 }
 
