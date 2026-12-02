@@ -59,6 +59,7 @@ public class ShopeeConnectionService {
     private final TokenCipher cipher;
     private final Clock clock;
     private final MarketplaceQuotaValidator quotaValidator;
+    private final ShopeeInitialSyncAsyncLauncher initialSyncLauncher;
     private final SecureRandom random = new SecureRandom();
 
     public ShopeeConnectionService(ShopeeProperties properties,
@@ -68,7 +69,17 @@ public class ShopeeConnectionService {
                                    TokenCipher cipher,
                                    @Qualifier("integrationBusinessClock") Clock clock) {
         this(properties, store, authClient, openApi, cipher, clock,
-                new MarketplaceQuotaValidator((com.smartomni.common.tenant.TenantPlanResolver) null));
+                new MarketplaceQuotaValidator((com.smartomni.common.tenant.TenantPlanResolver) null), null);
+    }
+
+    public ShopeeConnectionService(ShopeeProperties properties,
+                                   ShopeeConnectionStore store,
+                                   ShopeeAuthClient authClient,
+                                   ShopeeOpenApiClient openApi,
+                                   TokenCipher cipher,
+                                   @Qualifier("integrationBusinessClock") Clock clock,
+                                   MarketplaceQuotaValidator quotaValidator) {
+        this(properties, store, authClient, openApi, cipher, clock, quotaValidator, null);
     }
 
     @Autowired
@@ -78,7 +89,8 @@ public class ShopeeConnectionService {
                                    ShopeeOpenApiClient openApi,
                                    TokenCipher cipher,
                                    @Qualifier("integrationBusinessClock") Clock clock,
-                                   MarketplaceQuotaValidator quotaValidator) {
+                                   MarketplaceQuotaValidator quotaValidator,
+                                   @Autowired(required = false) ShopeeInitialSyncAsyncLauncher initialSyncLauncher) {
         this.properties = properties;
         this.store = store;
         this.authClient = authClient;
@@ -88,6 +100,7 @@ public class ShopeeConnectionService {
         this.quotaValidator = quotaValidator != null
                 ? quotaValidator
                 : new MarketplaceQuotaValidator((com.smartomni.common.tenant.TenantPlanResolver) null);
+        this.initialSyncLauncher = initialSyncLauncher;
     }
 
     public ShopeeAuthorizationStartDto start() {
@@ -177,6 +190,14 @@ public class ShopeeConnectionService {
             saved = store.link(actor.tenantId(), consumed.connectionId(), link);
         } catch (DataIntegrityViolationException e) {
             throw error(HttpStatus.CONFLICT, "SHOPEE_SHOP_ALREADY_LINKED", "This Shopee shop is already linked to a SmartOmni tenant");
+        }
+
+        if (initialSyncLauncher != null && saved != null && saved.getStatus() == ConnectionStatus.CONNECTED) {
+            initialSyncLauncher.launchAfterOAuth(
+                    saved.getTenantId(),
+                    saved.getId(),
+                    saved.getShopId(),
+                    TenantContext.getCurrentRole());
         }
 
         return ShopeeConnectionDto.from(saved);

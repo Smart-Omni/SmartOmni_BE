@@ -264,4 +264,25 @@ class ShopeeConnectionServiceTest {
         assertTrue(dto.autoImportProducts());
         verify(store).updateSettings(1L, 88L, true);
     }
+
+    @Test
+    void completeTriggersAsyncInitialSyncWhenConnected() {
+        ShopeeInitialSyncAsyncLauncher launcher = mock(ShopeeInitialSyncAsyncLauncher.class);
+        ObjectMapper mapper = new ObjectMapper();
+        Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
+        ShopeeConnectionService serviceWithLauncher = new ShopeeConnectionService(
+                properties, store,
+                new ShopeeAuthClient(properties, transport, mapper),
+                new ShopeeOpenApiClient(properties, transport, clock, mapper),
+                cipher, clock, null, launcher);
+
+        when(store.consumeState(eq(1L), eq(10L), any(), eq(NOW)))
+                .thenReturn(new ConsumedState(StateOutcome.OK, 88L));
+        when(store.link(eq(1L), eq(88L), any())).thenReturn(savedConnection(ConnectionStatus.CONNECTED));
+
+        ShopeeConnectionDto dto = serviceWithLauncher.complete(callback("code-ok", "727720655", "state-ok", null));
+
+        assertEquals("CONNECTED", dto.status());
+        verify(launcher, times(1)).launchAfterOAuth(1L, 88L, "727720655", "ADMIN");
+    }
 }

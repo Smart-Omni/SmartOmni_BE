@@ -31,6 +31,9 @@ public class ShopeeOrderSyncService {
     private final com.smartomni.integration.service.finance.MarketplaceFinanceSyncService financeSyncService;
     private final ShopeeReturnSyncService returnSyncService;
 
+    @org.springframework.beans.factory.annotation.Value("${smartomni.order-sync.return-settle-delay-ms:1500}")
+    private long returnSettleDelayMs = 0L;
+
     public ShopeeOrderSyncService(ShopeeOrderClient orderClient, ShopeeOrderMapper orderMapper, RabbitTemplate rabbitTemplate) {
         this(orderClient, orderMapper, rabbitTemplate, null, null);
     }
@@ -120,6 +123,13 @@ public class ShopeeOrderSyncService {
         }
 
         if (returnSyncService != null) {
+            if (!synced.isEmpty() && returnSettleDelayMs > 0) {
+                try {
+                    Thread.sleep(returnSettleDelayMs);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                }
+            }
             try {
                 returnSyncService.syncReturnsBatch(connection);
             } catch (Exception ex) {
