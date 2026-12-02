@@ -148,7 +148,13 @@ public class WebhookController {
         String requestUrl = request != null ? request.getRequestURL().toString() : null;
         String requestUri = request != null ? request.getRequestURI() : null;
 
-        if (!shopeeWebhookValidator.isValidSignature(signature, requestUrl, requestUri, rawPayload, secretKey)) {
+        boolean validSignature = shopeeWebhookValidator.isValidSignature(signature, requestUrl, requestUri, rawPayload, secretKey);
+        String partnerKey = shopeeProperties.getPartnerKey();
+        if (!validSignature && partnerKey != null && !partnerKey.isBlank() && !partnerKey.equals(secretKey)) {
+            validSignature = shopeeWebhookValidator.isValidSignature(signature, requestUrl, requestUri, rawPayload, partnerKey);
+        }
+
+        if (!validSignature) {
             log.warn("Invalid Shopee webhook signature for tenant={}, shopId={}", tenantId, connection.getShopId());
             return ResponseEntity.status(401).body("{\"error\":\"INVALID_SIGNATURE\",\"message\":\"Invalid signature\"}");
         }
