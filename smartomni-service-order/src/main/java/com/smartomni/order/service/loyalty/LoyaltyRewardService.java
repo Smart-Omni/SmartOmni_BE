@@ -61,12 +61,8 @@ public class LoyaltyRewardService {
             return existing;
         }
 
-        // 2. Verify active CUSTOMER role in tenant
-        List<String> roles = jdbcTemplate.query(
-                "SELECT role::text FROM users WHERE tenant_id = ? AND id = ? AND status = 'active'",
-                (rs, rowNum) -> rs.getString("role"),
-                tenantId, customerId);
-        if (roles.isEmpty() || !"customer".equalsIgnoreCase(roles.get(0))) {
+        // 2. Verify active CUSTOMER that has joined this shop
+        if (!LoyaltyCustomerService.isActiveShopCustomer(jdbcTemplate, tenantId, customerId)) {
             throw new BusinessException("Only active CUSTOMER users can request loyalty vouchers",
                     HttpStatus.FORBIDDEN, "FORBIDDEN_CUSTOMER_ROLE");
         }

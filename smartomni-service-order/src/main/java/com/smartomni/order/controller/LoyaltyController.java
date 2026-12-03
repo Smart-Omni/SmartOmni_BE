@@ -72,6 +72,13 @@ public class LoyaltyController {
                 customerService.getMyClaims(requireUserId(), requireTenantId())));
     }
 
+    /** Shops the customer joined; callable with a token that has no shop yet (mobile shop picker). */
+    @GetMapping("/me/shops")
+    @PreAuthorize("hasRole('CUSTOMER')")
+    public ResponseEntity<ApiResponse<List<com.smartomni.order.dto.loyalty.CustomerShopDto>>> getMyShops() {
+        return ResponseEntity.ok(ApiResponse.success(customerService.listMyShops(requireUserId())));
+    }
+
     @PostMapping("/me/reward-requests")
     @PreAuthorize("hasRole('CUSTOMER')")
     public ResponseEntity<ApiResponse<LoyaltyRewardRequestDto>> requestReward(

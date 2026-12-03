@@ -361,6 +361,66 @@ class LoyaltyDatabaseIntegrationTest {
         }
     }
 
+    @Test
+    void globalCustomerEarnsSeparatelyInEachJoinedShop() throws Exception {
+        String dbName = "loyalty_" + UUID.randomUUID().toString().replace("-", "");
+        try (Connection c = postgres.getPostgresDatabase().getConnection()) {
+            exec(c, "CREATE DATABASE " + dbName);
+            exec(c, "ALTER DATABASE " + dbName + " OWNER TO smartomni_migrator");
+        }
+        String jdbcUrl = postgres.getJdbcUrl("postgres", dbName);
+        Flyway.configure().dataSource(jdbcUrl, "smartomni_migrator", TEST_PASSWORD)
+                .locations("classpath:db/migration").load().migrate();
+
+        try (Connection superConn = postgres.getDatabase("postgres", dbName).getConnection()) {
+            long shopA = insertTenant(superConn, "globala");
+            long shopB = insertTenant(superConn, "globalb");
+            long customer = insertUser(superConn, shopA, "global@mail.test", "customer");
+            insertOrder(superConn, shopA, "A-1", "completed", BigDecimal.valueOf(200000),
+                    Instant.now().minus(20, ChronoUnit.DAYS), Instant.now().minus(5, ChronoUnit.DAYS));
+            insertOrder(superConn, shopB, "B-1", "completed", BigDecimal.valueOf(600000),
+                    Instant.now().minus(20, ChronoUnit.DAYS), Instant.now().minus(5, ChronoUnit.DAYS));
+
+            try (Connection appConn = DriverManager.getConnection(jdbcUrl, "smartomni_app", TEST_PASSWORD)) {
+                SingleConnectionDataSource ds = new SingleConnectionDataSource(appConn, true);
+                JdbcTemplate jdbc = new JdbcTemplate(ds);
+                TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
+                LoyaltyCustomerService customers = new LoyaltyCustomerService(jdbc);
+
+                setRls(appConn, shopA, "customer");
+                assertEquals(200L, customers.claimOrderPoints(customer, shopA,
+                        ClaimPointsRequest.builder().platformOrderId("A-1").build()).getPointsAwarded());
+
+                // Not a member of shop B yet -> 403
+                setRls(appConn, shopB, "customer");
+                BusinessException notMember = assertThrows(BusinessException.class, () -> customers.claimOrderPoints(
+                        customer, shopB, ClaimPointsRequest.builder().platformOrderId("B-1").build()));
+                assertEquals("FORBIDDEN_CUSTOMER_ROLE", notMember.getErrorCode());
+
+                // Login / switch-shop to B creates the membership; the same account now earns in B.
+                joinShop(superConn, shopB, customer);
+                setRls(appConn, shopB, "customer");
+                assertEquals(600L, customers.claimOrderPoints(customer, shopB,
+                        ClaimPointsRequest.builder().platformOrderId("B-1").build()).getPointsAwarded());
+                assertEquals(600L, customers.getMyProfile(customer, shopB).getTotalPoints());
+                // Points stay per shop (RLS isolation with the real app role is covered in DatabaseMigrationTest)
+                setRls(appConn, shopA, "customer");
+                assertEquals(200L, customers.getMyProfile(customer, shopA).getTotalPoints());
+
+                // Cross-shop list for the mobile shop picker, with a token that has no shop
+                exec(appConn, "SELECT set_config('app.tenant_id', '', false)");
+                var shops = tx.execute(status -> customers.listMyShops(customer));
+                assertNotNull(shops);
+                assertEquals(List.of("globala", "globalb"), shops.stream()
+                        .map(com.smartomni.order.dto.loyalty.CustomerShopDto::getSubdomain).toList());
+                assertEquals(List.of(200L, 600L), shops.stream()
+                        .map(com.smartomni.order.dto.loyalty.CustomerShopDto::getPoints).toList());
+                assertEquals("Standard", shops.get(0).getTier());
+                assertEquals("Gold", shops.get(1).getTier());
+            }
+        }
+    }
+
     private static com.smartomni.order.dto.loyalty.LoyaltyTierSetupDto.Tier tier(Long campaignId, String name, long points, int percent) {
         return com.smartomni.order.dto.loyalty.LoyaltyTierSetupDto.Tier.builder().campaignId(campaignId).name(name)
                 .requiredPoints(points).discountPercent(BigDecimal.valueOf(percent)).build();
@@ -399,19 +459,40 @@ class LoyaltyDatabaseIntegrationTest {
         }
     }
 
+    /** Staff belong to the tenant; customers are global (V37) and join the tenant through a membership. */
     private static long insertUser(Connection c, long tenantId, String email, String role) throws Exception {
         exec(c, "SET LOCAL app.user_role = 'super_admin'");
+        boolean customer = "customer".equals(role);
+        long id;
         try (PreparedStatement ps = c.prepareStatement(
                 "INSERT INTO users (tenant_id, email, password_hash, full_name, role, status) "
                         + "VALUES (?, ?, 'hash', ?, ?::user_role, 'active') RETURNING id")) {
-            ps.setLong(1, tenantId);
+            if (customer) {
+                ps.setNull(1, java.sql.Types.BIGINT);
+            } else {
+                ps.setLong(1, tenantId);
+            }
             ps.setString(2, email);
             ps.setString(3, email);
             ps.setString(4, role);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
-                return rs.getLong(1);
+                id = rs.getLong(1);
             }
+        }
+        if (customer) {
+            joinShop(c, tenantId, id);
+        }
+        return id;
+    }
+
+    private static void joinShop(Connection c, long tenantId, long customerId) throws Exception {
+        exec(c, "SET LOCAL app.user_role = 'super_admin'");
+        try (PreparedStatement ps = c.prepareStatement(
+                "INSERT INTO customer_shop_memberships (tenant_id, customer_id) VALUES (?, ?) ON CONFLICT DO NOTHING")) {
+            ps.setLong(1, tenantId);
+            ps.setLong(2, customerId);
+            ps.executeUpdate();
         }
     }
 

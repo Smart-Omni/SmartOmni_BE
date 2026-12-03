@@ -7,6 +7,7 @@ import com.smartomni.auth.dto.LoginRequest;
 import com.smartomni.auth.dto.RefreshTokenRequest;
 import com.smartomni.auth.dto.RegisterRequest;
 import com.smartomni.auth.dto.ResetPasswordRequest;
+import com.smartomni.auth.dto.SwitchShopRequest;
 import com.smartomni.auth.service.AuthService;
 import com.smartomni.common.constant.AppConstants;
 import com.smartomni.common.dto.ApiResponse;
@@ -51,39 +52,20 @@ public class AuthController {
     @ResponseStatus(HttpStatus.CREATED)
     public ApiResponse<AuthResponse> register(@Valid @RequestBody RegisterRequest request,
                                               HttpServletRequest httpRequest) {
-        String previousSubdomain = TenantContext.getCurrentSubdomain();
-        boolean populatedSubdomain = false;
-        if ((request.getSubdomain() == null || request.getSubdomain().isBlank())
-                && (previousSubdomain == null || previousSubdomain.isBlank())
-                && httpRequest != null) {
-            SubdomainContextFilter resolver = subdomainContextFilter != null
-                    ? subdomainContextFilter
-                    : new SubdomainContextFilter(new TenantProperties());
-            String extracted = resolver.extractSubdomain(httpRequest);
-            if (extracted != null && resolver.isSubdomainAllowed(extracted)) {
-                TenantContext.setCurrentSubdomain(extracted);
-                populatedSubdomain = true;
-            }
-        }
-        try {
-            AuthResponse response = authService.register(request);
-            return ApiResponse.success("Đăng ký tài khoản thành công", response);
-        } finally {
-            if (populatedSubdomain) {
-                TenantContext.setCurrentSubdomain(previousSubdomain);
-            }
-        }
+        return withRequestShop(httpRequest, () ->
+                ApiResponse.success("Đăng ký tài khoản thành công", authService.register(request)));
     }
 
     /**
      * POST /api/v1/auth/login hoặc /api/auth/login
      * Đăng nhập hệ thống, kiểm tra xác thực, multi-tenancy, lưu Refresh Token vào
-     * Redis và cấp phát JWT.
+     * Redis và cấp phát JWT. Khách hàng nhận token cho cửa hàng đang truy cập.
      */
     @PostMapping("/api/v1/auth/login")
-    public ApiResponse<AuthResponse> login(@Valid @RequestBody LoginRequest request) {
-        AuthResponse response = authService.login(request);
-        return ApiResponse.success("Đăng nhập thành công", response);
+    public ApiResponse<AuthResponse> login(@Valid @RequestBody LoginRequest request,
+                                           HttpServletRequest httpRequest) {
+        return withRequestShop(httpRequest, () ->
+                ApiResponse.success("Đăng nhập thành công", authService.login(request)));
     }
 
     /**
@@ -91,9 +73,26 @@ public class AuthController {
      * Cấp lại Access Token mới dựa trên Refresh Token lưu trong Redis.
      */
     @PostMapping("/api/v1/auth/refresh")
-    public ApiResponse<AuthResponse> refreshToken(@Valid @RequestBody RefreshTokenRequest request) {
-        AuthResponse response = authService.refreshToken(request);
-        return ApiResponse.success("Làm mới token thành công", response);
+    public ApiResponse<AuthResponse> refreshToken(@Valid @RequestBody RefreshTokenRequest request,
+                                                  HttpServletRequest httpRequest) {
+        return withRequestShop(httpRequest, () ->
+                ApiResponse.success("Làm mới token thành công", authService.refreshToken(request)));
+    }
+
+    /**
+     * POST /api/v1/auth/switch-shop
+     * Khách hàng (ROLE_CUSTOMER, access token hợp lệ) chuyển sang/tham gia cửa hàng khác;
+     * trả access và refresh token mới cho cửa hàng đó.
+     */
+    @PostMapping("/api/v1/auth/switch-shop")
+    public ApiResponse<AuthResponse> switchShop(@RequestBody SwitchShopRequest request) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        boolean customer = auth != null && auth.getAuthorities().stream()
+                .anyMatch(a -> ("ROLE_" + AppConstants.ROLE_CUSTOMER).equals(a.getAuthority()));
+        if (!customer) {
+            throw new BusinessException("Chỉ tài khoản khách hàng được chuyển cửa hàng", HttpStatus.FORBIDDEN, "FORBIDDEN_ROLE");
+        }
+        return ApiResponse.success("Đã chuyển cửa hàng", authService.switchShop(resolveCurrentUserId(), request));
     }
 
     /**
@@ -154,6 +153,31 @@ public class AuthController {
     public ApiResponse<Void> evictTenantSessions(@PathVariable Long tenantId) {
         authService.evictTenantSessions(tenantId);
         return ApiResponse.success("Đã thu hồi toàn bộ phiên của Tenant " + tenantId, null);
+    }
+
+    /**
+     * /api/v1/auth/** bypasses SubdomainContextFilter, so resolve the shop of the request here:
+     * X-Tenant-Subdomain (always overwritten by nginx from the Host) or the Host itself.
+     */
+    private <T> T withRequestShop(HttpServletRequest httpRequest, java.util.function.Supplier<T> action) {
+        // Always take the shop from this request (never a value left on the thread), then restore.
+        String previousSubdomain = TenantContext.getCurrentSubdomain();
+        String requestSubdomain = null;
+        if (httpRequest != null) {
+            SubdomainContextFilter resolver = subdomainContextFilter != null
+                    ? subdomainContextFilter
+                    : new SubdomainContextFilter(new TenantProperties());
+            String extracted = resolver.extractSubdomain(httpRequest);
+            if (extracted != null && resolver.isSubdomainAllowed(extracted)) {
+                requestSubdomain = extracted;
+            }
+        }
+        TenantContext.setCurrentSubdomain(requestSubdomain);
+        try {
+            return action.get();
+        } finally {
+            TenantContext.setCurrentSubdomain(previousSubdomain);
+        }
     }
 
     private Long resolveCurrentUserId() {
