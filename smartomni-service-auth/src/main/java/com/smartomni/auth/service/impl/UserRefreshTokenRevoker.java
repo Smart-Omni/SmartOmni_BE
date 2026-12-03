@@ -9,12 +9,8 @@ import org.springframework.stereotype.Component;
 public class UserRefreshTokenRevoker {
     private final StringRedisTemplate redis;
 
+    /** Revokes every refresh token of the user (all shop sessions for a customer). */
     public void revoke(Long userId) {
-        String userKey = AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + userId;
-        String token = redis.opsForValue().get(userKey);
-        if (token != null) {
-            redis.delete(AuthServiceImpl.REDIS_PREFIX_REFRESH + token);
-        }
-        redis.delete(userKey);
+        new RefreshTokenStore(redis).revokeAll(userId);
     }
 }

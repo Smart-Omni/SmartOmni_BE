@@ -16,6 +16,7 @@ import org.springframework.security.config.annotation.web.configuration.EnableWe
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import com.smartomni.common.tenant.SubdomainContextFilter;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 
 /** JWT security for services that do not declare their own filter chain. */
@@ -60,11 +61,12 @@ public class ServiceSecurityAutoConfiguration {
     public SecurityFilterChain serviceSecurityFilterChain(HttpSecurity http,
                                                           JwtTokenProvider jwtTokenProvider,
                                                           TokenBlacklistValidator tokenBlacklistValidator,
-                                                          ObjectProvider<StringRedisTemplate> stringRedisTemplateProvider) throws Exception {
+                                                          ObjectProvider<StringRedisTemplate> stringRedisTemplateProvider,
+                                                          ObjectProvider<SubdomainContextFilter> subdomainContextFilterProvider) throws Exception {
         return http.csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(exceptions -> exceptions.authenticationEntryPoint(new JsonAuthenticationEntryPoint()))
-                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplateProvider.getIfAvailable()), UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplateProvider.getIfAvailable(), subdomainContextFilterProvider.getIfAvailable()), UsernamePasswordAuthenticationFilter.class)
                 .authorizeHttpRequests(requests -> requests
                         .requestMatchers(PublicEndpointPaths.PUBLIC_AUTH_ONBOARDING_ERROR).permitAll()
                         .requestMatchers("/actuator/health", "/webhook/**", "/internal/jobs/**").permitAll()

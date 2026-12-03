@@ -32,9 +32,12 @@ public interface UserRepository extends JpaRepository<User, Long>, JpaSpecificat
     /**
      * Tìm kiếm user theo keyword (email, fullName, phone), status, role và tenantId với phân trang.
      * Nếu tenantId là null thì lấy toàn bộ users (dành cho SUPER_ADMIN).
+     * Với một tenant: nhân viên của tenant và khách hàng toàn cục đã là thành viên (customer_shop_memberships).
      */
     @Query("SELECT u FROM User u WHERE " +
-           "(:tenantId IS NULL OR u.tenantId = :tenantId) AND " +
+           "(:tenantId IS NULL OR u.tenantId = :tenantId OR " +
+           "  (u.tenantId IS NULL AND EXISTS (SELECT 1 FROM CustomerShopMembership m " +
+           "    WHERE m.customerId = u.id AND m.tenantId = :tenantId))) AND " +
            "(:keyword IS NULL OR :keyword = '' OR " +
            "  LOWER(u.email) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +
            "  LOWER(u.fullName) LIKE LOWER(CONCAT('%', :keyword, '%')) OR " +

@@ -559,4 +559,51 @@ BEGIN
     RAISE EXCEPTION 'Schema mismatch orders.restock_status: expected character varying(50), actual %', actual_type;
   END IF;
 END $$;
+-- =========================================================
+-- V37: customer global account (chỉ kiểm tra khi bảng đã tồn tại)
+-- =========================================================
+DO $$
+DECLARE
+  t text;
+  fk_target text;
+BEGIN
+  IF to_regclass('public.customer_shop_memberships') IS NULL THEN
+    RETURN;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = 'public.customer_shop_memberships'::regclass
+                  AND relrowsecurity AND relforcerowsecurity) THEN
+    RAISE EXCEPTION 'customer_shop_memberships must have ENABLE + FORCE RLS';
+  END IF;
+
+  IF (SELECT count(*) FROM pg_policies WHERE schemaname = 'public'
+       AND ((tablename = 'customer_shop_memberships' AND policyname IN ('tenant_isolation', 'customer_self_read'))
+         OR (tablename = 'users' AND policyname = 'customer_member_read')
+         OR (tablename = 'tenants' AND policyname = 'customer_member_read')
+         OR (tablename = 'loyalty_point_accounts' AND policyname = 'customer_self_read'))) <> 5 THEN
+    RAISE EXCEPTION 'Missing V37 customer global account RLS policies';
+  END IF;
+
+  FOREACH t IN ARRAY ARRAY['loyalty_claims', 'loyalty_point_accounts', 'loyalty_voucher_issuances',
+                           'loyalty_point_ledger', 'loyalty_reward_requests', 'loyalty_notification_events'] LOOP
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_constraint c
+       WHERE c.conrelid = format('public.%I', t)::regclass AND c.contype = 'f'
+         AND c.confrelid = 'public.customer_shop_memberships'::regclass
+    ) THEN
+      RAISE EXCEPTION 'Loyalty table % must reference customer_shop_memberships', t;
+    END IF;
+    IF EXISTS (
+      SELECT 1 FROM pg_constraint c
+       WHERE c.conrelid = format('public.%I', t)::regclass AND c.contype = 'f'
+         AND c.confrelid = 'public.users'::regclass AND array_length(c.conkey, 1) = 2
+    ) THEN
+      RAISE EXCEPTION 'Loyalty table % still references users(tenant_id, id)', t;
+    END IF;
+  END LOOP;
+
+  IF EXISTS (SELECT 1 FROM users WHERE role = 'customer' AND tenant_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'Customer accounts must be global (users.tenant_id IS NULL)';
+  END IF;
+END $$;
 COMMIT;

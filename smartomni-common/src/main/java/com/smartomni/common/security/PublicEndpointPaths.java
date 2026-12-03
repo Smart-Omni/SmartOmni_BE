@@ -15,6 +15,8 @@ public final class PublicEndpointPaths {
     };
 
     private static final String AUTH_CHANGE_PASSWORD = "/api/v1/auth/change-password";
+    /** Requires the customer's access token, so the JWT filter must run on it. */
+    public static final String AUTH_SWITCH_SHOP = "/api/v1/auth/switch-shop";
 
     private PublicEndpointPaths() {
     }
@@ -39,7 +41,7 @@ public final class PublicEndpointPaths {
         if (path == null || path.isEmpty()) {
             return false;
         }
-        if (!includeChangePassword && AUTH_CHANGE_PASSWORD.equals(path)) {
+        if (!includeChangePassword && (AUTH_CHANGE_PASSWORD.equals(path) || AUTH_SWITCH_SHOP.equals(path))) {
             return false;
         }
         return path.startsWith("/api/v1/auth/")

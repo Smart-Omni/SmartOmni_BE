@@ -220,4 +220,32 @@ class UserServiceImplTest {
         assertEquals("INVALID_ROLE", error.getErrorCode());
         assertEquals(org.springframework.http.HttpStatus.BAD_REQUEST, error.getHttpStatus());
     }
+
+
+    @Test
+    void shopAdminCannotChangeGlobalCustomerAccount() {
+        User customer = User.builder().email("buyer@mail.test").role(User.UserRole.CUSTOMER)
+                .status(User.UserStatus.ACTIVE).build();
+        customer.setId(7L);
+        when(userRepository.findById(caller.getId())).thenReturn(Optional.of(caller));
+        when(userRepository.findById(7L)).thenReturn(Optional.of(customer));
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> userService.adminUpdateUser(
+                caller.getId(), "ADMIN", 7L, new com.smartomni.auth.dto.AdminUpdateUserRequest()));
+        assertEquals("CUSTOMER_GLOBAL_ACCOUNT", ex.getErrorCode());
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    void shopAdminCannotCreateCustomerAccount() {
+        CreateUserRequest req = new CreateUserRequest();
+        req.setEmail("buyer@mail.test");
+        req.setRole(User.UserRole.CUSTOMER.name());
+        when(userRepository.findById(caller.getId())).thenReturn(Optional.of(caller));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> userService.createUser(caller.getId(), "ADMIN", req));
+        assertEquals("CUSTOMER_SELF_REGISTER", ex.getErrorCode());
+        verify(userRepository, never()).save(any(User.class));
+    }
 }
