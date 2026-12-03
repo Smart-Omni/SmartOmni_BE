@@ -171,22 +171,25 @@ class DatabaseMigrationTest {
             for (var future : futures) {
                 applied += future.get(60, java.util.concurrent.TimeUnit.SECONDS);
             }
-            assertEquals(37, applied);
+            assertEquals(MigrationCatalog.count(), applied);
         } finally {
             start.countDown();
             executor.shutdownNow();
         }
         assertEquals(0, flyway(url).migrate().migrationsExecuted);
         try (Connection admin = connect(url, "postgres")) {
-            assertEquals(62, count(admin,
-                    "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename <> 'flyway_schema_history'"));
-            assertEquals(62, count(admin,
-                    "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
-            assertEquals(24, count(admin,
-                    "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace AND typtype='e'"));
+            // Floors catch dropped objects; tables/enums added by later migrations need no test edit.
+            assertTrue(count(admin,
+                    "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename <> 'flyway_schema_history'") >= 62);
+            // Every application table must have forced RLS.
+            assertEquals(0, count(admin,
+                    "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' "
+                            + "AND relname <> 'flyway_schema_history' AND NOT (relrowsecurity AND relforcerowsecurity)"));
+            assertTrue(count(admin,
+                    "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace AND typtype='e'") >= 24);
             assertTrue(count(admin,
                     "SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'") > 50);
-            assertEquals(37, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(MigrationCatalog.count(), count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
             assertEquals(1, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='product_skus' AND column_name='cost_price' AND is_nullable='YES'"));
             assertEquals(5, count(admin,
                     "SELECT count(*) FROM pg_class WHERE relname IN ('sales_calendar_decisions','ai_planning_configs','ai_advisor_snapshots','ai_conversations','ai_messages') AND relrowsecurity AND relforcerowsecurity"));
@@ -559,13 +562,13 @@ class DatabaseMigrationTest {
             invitationsBefore = count(admin, "SELECT count(*) FROM staff_invitations");
         }
 
-        assertEquals(17, flyway(url).migrate().migrationsExecuted);
+        assertEquals(MigrationCatalog.countAfter("20"), flyway(url).migrate().migrationsExecuted);
 
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(usersBefore, count(admin, "SELECT count(*) FROM users"));
             assertEquals(historyBefore, count(admin, "SELECT count(*) FROM order_status_history"));
             assertEquals(invitationsBefore, count(admin, "SELECT count(*) FROM staff_invitations"));
-            assertEquals(37, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(MigrationCatalog.count(), count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@a.test'"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@b.test'"));
             assertEquals(3, count(admin, "SELECT count(*) FROM users WHERE role='manager'"));
@@ -647,7 +650,7 @@ class DatabaseMigrationTest {
         assertThrows(FlywayException.class, invalid::migrate);
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(0, count(admin, "SELECT count(*) FROM pg_tables WHERE tablename='should_rollback'"));
-            assertEquals(37, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(MigrationCatalog.count(), count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
         }
     }
 
@@ -671,7 +674,7 @@ class DatabaseMigrationTest {
         Flyway baseline = Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
                 .defaultSchema("public").baselineVersion("5").load();
         baseline.baseline();
-        assertEquals(32, flyway(url).migrate().migrationsExecuted);
+        assertEquals(MigrationCatalog.countAfter("5"), flyway(url).migrate().migrationsExecuted);
         try (var context = boot(url)) {
             assertNotNull(context.getBean(EntityManagerFactory.class));
         }
