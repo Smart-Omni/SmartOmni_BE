@@ -303,4 +303,91 @@ class JwtAuthenticationFilterTest {
         assertEquals(200, selfInvitationsRes.getStatus());
         verify(filterChain, times(1)).doFilter(selfInvitationsReq, selfInvitationsRes);
     }
+
+
+    // ---------------------------------------------------------------------
+    // Customer global account: token is scoped to the shop being visited
+    // ---------------------------------------------------------------------
+
+    private MockHttpServletResponse runCustomer(String path, String host, Long tenantId, String tokenSubdomain)
+            throws Exception {
+        String token = "customer.jwt";
+        MockHttpServletRequest request = new MockHttpServletRequest("GET", path);
+        request.setRequestURI(path);
+        request.addHeader("Authorization", "Bearer " + token);
+        if (host != null) {
+            request.addHeader("Host", host);
+        }
+        MockHttpServletResponse response = new MockHttpServletResponse();
+        lenient().when(tokenBlacklistValidator.isBlacklisted(token)).thenReturn(false);
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(mock(io.jsonwebtoken.Claims.class));
+        when(jwtTokenProvider.getUserId(token)).thenReturn(7L);
+        when(jwtTokenProvider.getRole(token)).thenReturn("CUSTOMER");
+        when(jwtTokenProvider.getTenantId(token)).thenReturn(tenantId);
+        lenient().when(jwtTokenProvider.getSubdomain(token)).thenReturn(tokenSubdomain);
+        when(jwtTokenProvider.getTokenVersion(token)).thenReturn(0L);
+        when(stringRedisTemplate.opsForValue()).thenReturn(values);
+        when(values.get(UserAccessState.key(7L))).thenReturn("ACTIVE:0");
+        new JwtAuthenticationFilter(jwtTokenProvider, tokenBlacklistValidator, stringRedisTemplate)
+                .doFilter(request, response, filterChain);
+        return response;
+    }
+
+    @Test
+    @DisplayName("Token khách của shop A dùng trên subdomain shop B -> 401 TENANT_MISMATCH")
+    void customerTokenOnAnotherShopSubdomainIsRejected() throws Exception {
+        MockHttpServletResponse response = runCustomer("/api/v1/loyalty/me", "shopb.lvh.me", 100L, "shopa");
+
+        assertEquals(401, response.getStatus());
+        assertTrue(response.getContentAsString().contains("TENANT_MISMATCH"));
+        verifyNoInteractions(filterChain);
+    }
+
+    @Test
+    @DisplayName("Token khách đúng shop của subdomain -> đi tiếp")
+    void customerTokenOnItsOwnShopPasses() throws Exception {
+        java.util.concurrent.atomic.AtomicReference<Long> tenantInChain = new java.util.concurrent.atomic.AtomicReference<>();
+        doAnswer(invocation -> { tenantInChain.set(TenantContext.getTenantId()); return null; })
+                .when(filterChain).doFilter(any(), any());
+        MockHttpServletResponse response = runCustomer("/api/v1/loyalty/me", "shopa.lvh.me", 100L, "shopa");
+
+        assertEquals(200, response.getStatus());
+        assertEquals(100L, tenantInChain.get());
+    }
+
+    @Test
+    @DisplayName("Không có subdomain (mobile / apex) -> không kiểm tra mismatch")
+    void customerTokenWithoutRequestSubdomainPasses() throws Exception {
+        MockHttpServletResponse response = runCustomer("/api/v1/loyalty/me", "localhost", 100L, "shopa");
+
+        assertEquals(200, response.getStatus());
+        verify(filterChain).doFilter(any(), any());
+    }
+
+    @Test
+    @DisplayName("Token khách chưa chọn shop chỉ gọi được hồ sơ và danh sách shop")
+    void tenantlessCustomerTokenIsLimitedToProfileAndShopList() throws Exception {
+        MockHttpServletResponse blocked = runCustomer("/api/v1/loyalty/me", null, null, null);
+        assertEquals(403, blocked.getStatus());
+        assertTrue(blocked.getContentAsString().contains("CUSTOMER_NO_TENANT"));
+        verifyNoInteractions(filterChain);
+
+        TenantContext.clear();
+        MockHttpServletResponse shops = runCustomer("/api/v1/loyalty/me/shops", null, null, null);
+        assertEquals(200, shops.getStatus());
+        verify(filterChain).doFilter(any(), any());
+    }
+
+
+    @Test
+    @DisplayName("Path auth có JWT (switch-shop) không để lại TenantContext trên thread sau request")
+    void authPathWithTokenClearsTenantContextAfterRequest() throws Exception {
+        MockHttpServletResponse response = runCustomer("/api/v1/auth/switch-shop", null, 100L, "shopa");
+
+        assertEquals(200, response.getStatus());
+        verify(filterChain).doFilter(any(), any());
+        assertNull(TenantContext.getTenantId());
+        assertNull(TenantContext.getCurrentSubdomain());
+        assertNull(TenantContext.getCurrentUserId());
+    }
 }

@@ -33,16 +33,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class StaffInvitationServiceImpl implements StaffInvitationService {
 
-    private static final String REDIS_PREFIX_REFRESH = "auth:refresh:";
-    private static final String REDIS_PREFIX_USER_REFRESH = "auth:user_refresh:";
     private static final long INVITATION_TTL_DAYS = 7;
 
     private final StaffInvitationRepository staffInvitationRepository;
@@ -246,7 +242,9 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
                 savedUser.getTenantId(),
                 tenant.subdomain(),
                 savedUser.getTokenVersion());
-        String refreshToken = storeRefreshTokenInRedis(savedUser.getId());
+        // Same key layout as AuthServiceImpl so /auth/refresh accepts this token.
+        String refreshToken = new RefreshTokenStore(stringRedisTemplate)
+                .issue(savedUser.getId(), savedUser.getTenantId(), false, refreshExpirationMs);
 
         AuthResponse.UserInfo userInfo = AuthResponse.UserInfo.builder()
                 .id(savedUser.getId())
@@ -304,26 +302,6 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
         }
         throw new BusinessException("Vai trò lời mời không hợp lệ. Chỉ cho phép MANAGER",
                 HttpStatus.BAD_REQUEST, "INVALID_ROLE");
-    }
-
-    private String storeRefreshTokenInRedis(Long userId) {
-        String oldRefreshToken = stringRedisTemplate.opsForValue().get(REDIS_PREFIX_USER_REFRESH + userId);
-        if (oldRefreshToken != null) {
-            stringRedisTemplate.delete(REDIS_PREFIX_REFRESH + oldRefreshToken);
-        }
-
-        String newRefreshToken = UUID.randomUUID().toString();
-        stringRedisTemplate.opsForValue().set(
-                REDIS_PREFIX_REFRESH + newRefreshToken,
-                userId.toString(),
-                refreshExpirationMs,
-                TimeUnit.MILLISECONDS);
-        stringRedisTemplate.opsForValue().set(
-                REDIS_PREFIX_USER_REFRESH + userId,
-                newRefreshToken,
-                refreshExpirationMs,
-                TimeUnit.MILLISECONDS);
-        return newRefreshToken;
     }
 
     private void setRlsContext(String name, String value) {

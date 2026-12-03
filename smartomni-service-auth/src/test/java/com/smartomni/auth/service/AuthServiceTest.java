@@ -3,6 +3,7 @@ package com.smartomni.auth.service;
 import com.smartomni.auth.dto.AuthResponse;
 import com.smartomni.auth.dto.LoginRequest;
 import com.smartomni.auth.entity.User;
+import com.smartomni.auth.repository.CustomerMembershipRepository;
 import com.smartomni.auth.repository.PasswordResetTokenRepository;
 import com.smartomni.auth.repository.TenantLookupRepository;
 import com.smartomni.auth.repository.TenantLookupRepository.TenantLookup;
@@ -39,6 +40,9 @@ class AuthServiceTest {
 
     @Mock
     private TenantLookupRepository tenantLookupRepository;
+
+    @Mock
+    private CustomerMembershipRepository customerMembershipRepository;
 
     @Mock
     private PasswordResetTokenRepository resetTokenRepository;
@@ -80,6 +84,7 @@ class AuthServiceTest {
         authService = new AuthServiceImpl(
                 userRepository,
                 tenantLookupRepository,
+                customerMembershipRepository,
                 resetTokenRepository,
                 passwordEncoder,
                 jwtTokenProvider,
@@ -256,7 +261,8 @@ class AuthServiceTest {
         when(passwordEncoder.matches("Password123@", sampleUser.getPasswordHash())).thenReturn(true);
         when(tenantLookupRepository.findBySubdomain("nonexistent")).thenReturn(Optional.empty());
 
-        assertThrows(ResourceNotFoundException.class, () -> authService.login(request));
+        BusinessException ex = assertThrows(BusinessException.class, () -> authService.login(request));
+        assertEquals("STORE_NOT_FOUND", ex.getErrorCode());
     }
 
     @Test
@@ -408,7 +414,7 @@ class AuthServiceTest {
     }
 
     @Test
-    @DisplayName("Đăng ký thành công với subdomain cửa hàng -> gán tenantId và subdomain")
+    @DisplayName("Đăng ký với subdomain cửa hàng -> tài khoản toàn cục, tham gia cửa hàng, token cho cửa hàng đó")
     void testRegister_WithSubdomain_LinksTenant() {
         com.smartomni.auth.dto.RegisterRequest request = com.smartomni.auth.dto.RegisterRequest.builder()
                 .email("buyer@smartshop.vn")
@@ -429,11 +435,10 @@ class AuthServiceTest {
                 .status(User.UserStatus.ACTIVE)
                 .build();
         savedUser.setId(5L);
-        savedUser.setTenantId(100L);
 
         when(userRepository.save(any(User.class))).thenAnswer(inv -> {
             User u = inv.getArgument(0);
-            assertEquals(100L, u.getTenantId());
+            assertNull(u.getTenantId(), "customer accounts are global");
             return savedUser;
         });
         when(jwtTokenProvider.generateToken(5L, "CUSTOMER", 100L, "smartshop", 0L)).thenReturn("jwt.token.storeuser");
@@ -444,6 +449,11 @@ class AuthServiceTest {
         assertEquals("jwt.token.storeuser", response.getAccessToken());
         assertEquals(100L, response.getUserInfo().getTenantId());
         assertEquals("smartshop", response.getUserInfo().getSubdomain());
+        verify(customerMembershipRepository).join(100L, 5L);
+        verify(valueOperations).set(eq(AuthServiceImpl.REDIS_PREFIX_REFRESH + response.getRefreshToken()),
+                eq("5:100"), anyLong(), any());
+        verify(valueOperations).set(eq(AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + "5:100"),
+                eq(response.getRefreshToken()), anyLong(), any());
     }
 
     @Test
@@ -542,7 +552,6 @@ class AuthServiceTest {
                 .status(User.UserStatus.ACTIVE)
                 .build();
         savedUser.setId(6L);
-        savedUser.setTenantId(100L);
 
         when(userRepository.save(any(User.class))).thenReturn(savedUser);
         when(jwtTokenProvider.generateToken(6L, "CUSTOMER", 100L, "smartshop", 0L)).thenReturn("jwt.token.tenantid");
@@ -551,6 +560,7 @@ class AuthServiceTest {
 
         assertEquals(100L, response.getUserInfo().getTenantId());
         assertEquals("smartshop", response.getUserInfo().getSubdomain());
+        verify(customerMembershipRepository).join(100L, 6L);
     }
 
     @Test
@@ -653,5 +663,165 @@ class AuthServiceTest {
         assertTrue(resetToken.isUsed());
         verify(userRepository).save(sampleUser);
         verify(resetTokenRepository).save(resetToken);
+    }
+
+    // ---------------------------------------------------------------------
+    // Customer global account (V37)
+    // ---------------------------------------------------------------------
+
+    private User globalCustomer() {
+        User customer = User.builder()
+                .email("buyer@mail.test")
+                .passwordHash("$2a$10$hash")
+                .fullName("Buyer")
+                .role(User.UserRole.CUSTOMER)
+                .status(User.UserStatus.ACTIVE)
+                .failedLoginAttempts(0)
+                .build();
+        customer.setId(7L);
+        return customer;
+    }
+
+    @Test
+    @DisplayName("Khách của shop A đăng nhập ở shop B -> tham gia B, token mang tenant B, không INVALID_TENANT")
+    void testCustomerLogin_AtAnotherShop_JoinsShopAndScopesToken() {
+        User customer = globalCustomer();
+        TenantLookup shopB = new TenantLookup(200L, "Shop B", "shopb", "active", null);
+        LoginRequest request = LoginRequest.builder().email("buyer@mail.test").password("pw").subdomain("shopb").build();
+        when(userRepository.findByEmail("buyer@mail.test")).thenReturn(Optional.of(customer));
+        when(passwordEncoder.matches("pw", customer.getPasswordHash())).thenReturn(true);
+        when(tenantLookupRepository.findBySubdomain("shopb")).thenReturn(Optional.of(shopB));
+        when(jwtTokenProvider.generateToken(7L, "CUSTOMER", 200L, "shopb", 0L)).thenReturn("jwt.shopb");
+
+        AuthResponse response = authService.login(request);
+
+        assertEquals("jwt.shopb", response.getAccessToken());
+        assertEquals(200L, response.getUserInfo().getTenantId());
+        assertEquals("shopb", response.getUserInfo().getSubdomain());
+        verify(customerMembershipRepository).join(200L, 7L);
+        // per-shop session key: logging in to shop B leaves the shop A session alone
+        verify(valueOperations).set(eq(AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + "7:200"),
+                eq(response.getRefreshToken()), anyLong(), any());
+        verify(valueOperations, never()).get(AuthServiceImpl.REDIS_PREFIX_USER_REFRESH + "7");
+    }
+
+    @Test
+    @DisplayName("Khách đăng nhập không kèm shop, chỉ có một membership -> dùng shop đó")
+    void testCustomerLogin_WithoutShop_UsesOnlyMembership() {
+        User customer = globalCustomer();
+        when(userRepository.findByEmail("buyer@mail.test")).thenReturn(Optional.of(customer));
+        when(passwordEncoder.matches("pw", customer.getPasswordHash())).thenReturn(true);
+        when(customerMembershipRepository.findTenantIds(7L)).thenReturn(java.util.List.of(100L));
+        when(tenantLookupRepository.findById(100L)).thenReturn(Optional.of(sampleTenant));
+        when(jwtTokenProvider.generateToken(7L, "CUSTOMER", 100L, "smartshop", 0L)).thenReturn("jwt.only");
+
+        AuthResponse response = authService.login(LoginRequest.builder().email("buyer@mail.test").password("pw").build());
+
+        assertEquals("jwt.only", response.getAccessToken());
+        assertEquals(100L, response.getUserInfo().getTenantId());
+    }
+
+    @Test
+    @DisplayName("Khách nhiều shop đăng nhập không kèm shop -> token không có tenant")
+    void testCustomerLogin_WithoutShop_ManyMemberships_TenantlessToken() {
+        User customer = globalCustomer();
+        when(userRepository.findByEmail("buyer@mail.test")).thenReturn(Optional.of(customer));
+        when(passwordEncoder.matches("pw", customer.getPasswordHash())).thenReturn(true);
+        when(customerMembershipRepository.findTenantIds(7L)).thenReturn(java.util.List.of(100L, 200L));
+        when(jwtTokenProvider.generateToken(7L, "CUSTOMER", null, null, 0L)).thenReturn("jwt.none");
+
+        AuthResponse response = authService.login(LoginRequest.builder().email("buyer@mail.test").password("pw").build());
+
+        assertEquals("jwt.none", response.getAccessToken());
+        assertNull(response.getUserInfo().getTenantId());
+        verify(customerMembershipRepository, never()).join(any(), any());
+    }
+
+    @Test
+    @DisplayName("Refresh token của khách giữ đúng shop của phiên")
+    void testCustomerRefresh_KeepsSessionShop() {
+        User customer = globalCustomer();
+        TenantLookup shopB = new TenantLookup(200L, "Shop B", "shopb", "active", null);
+        when(valueOperations.get(AuthServiceImpl.REDIS_PREFIX_REFRESH + "rt")).thenReturn("7:200");
+        when(userRepository.findById(7L)).thenReturn(Optional.of(customer));
+        when(tenantLookupRepository.findById(200L)).thenReturn(Optional.of(shopB));
+        when(customerMembershipRepository.isMember(200L, 7L)).thenReturn(true);
+        when(jwtTokenProvider.generateToken(7L, "CUSTOMER", 200L, "shopb", 0L)).thenReturn("jwt.refreshed");
+
+        AuthResponse response = authService.refreshToken(new com.smartomni.auth.dto.RefreshTokenRequest("rt"));
+
+        assertEquals("jwt.refreshed", response.getAccessToken());
+        assertEquals(200L, response.getUserInfo().getTenantId());
+        verify(stringRedisTemplate).delete(AuthServiceImpl.REDIS_PREFIX_REFRESH + "rt");
+    }
+
+    @Test
+    @DisplayName("Refresh token cũ (trước V37) của khách một shop -> chuyển tiếp sang shop đó")
+    void testCustomerRefresh_LegacyToken_SingleMembership() {
+        User customer = globalCustomer();
+        when(valueOperations.get(AuthServiceImpl.REDIS_PREFIX_REFRESH + "legacy")).thenReturn("7");
+        when(userRepository.findById(7L)).thenReturn(Optional.of(customer));
+        when(customerMembershipRepository.findTenantIds(7L)).thenReturn(java.util.List.of(100L));
+        when(tenantLookupRepository.findById(100L)).thenReturn(Optional.of(sampleTenant));
+        when(customerMembershipRepository.isMember(100L, 7L)).thenReturn(true);
+        when(jwtTokenProvider.generateToken(7L, "CUSTOMER", 100L, "smartshop", 0L)).thenReturn("jwt.legacy");
+
+        AuthResponse response = authService.refreshToken(new com.smartomni.auth.dto.RefreshTokenRequest("legacy"));
+
+        assertEquals(100L, response.getUserInfo().getTenantId());
+    }
+
+    @Test
+    @DisplayName("Refresh bị từ chối khi shop của phiên đã bị khóa")
+    void testCustomerRefresh_LockedShop() {
+        User customer = globalCustomer();
+        when(valueOperations.get(AuthServiceImpl.REDIS_PREFIX_REFRESH + "rt")).thenReturn("7:200");
+        when(userRepository.findById(7L)).thenReturn(Optional.of(customer));
+        when(tenantLookupRepository.findById(200L))
+                .thenReturn(Optional.of(new TenantLookup(200L, "Shop B", "shopb", "locked", "x")));
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> authService.refreshToken(new com.smartomni.auth.dto.RefreshTokenRequest("rt")));
+        assertEquals("TENANT_LOCKED", ex.getErrorCode());
+    }
+
+    @Test
+    @DisplayName("switch-shop: khách tham gia shop mới và nhận token cho shop đó")
+    void testSwitchShop_Success() {
+        User customer = globalCustomer();
+        TenantLookup shopB = new TenantLookup(200L, "Shop B", "shopb", "active", null);
+        when(userRepository.findById(7L)).thenReturn(Optional.of(customer));
+        when(tenantLookupRepository.findBySubdomain("shopb")).thenReturn(Optional.of(shopB));
+        when(jwtTokenProvider.generateToken(7L, "CUSTOMER", 200L, "shopb", 0L)).thenReturn("jwt.switched");
+
+        AuthResponse response = authService.switchShop(7L,
+                com.smartomni.auth.dto.SwitchShopRequest.builder().subdomain(" ShopB ").build());
+
+        assertEquals("jwt.switched", response.getAccessToken());
+        assertEquals(200L, response.getUserInfo().getTenantId());
+        verify(customerMembershipRepository).join(200L, 7L);
+    }
+
+    @Test
+    @DisplayName("switch-shop: shop bị khóa -> TENANT_LOCKED, không tạo membership")
+    void testSwitchShop_LockedShop() {
+        when(userRepository.findById(7L)).thenReturn(Optional.of(globalCustomer()));
+        when(tenantLookupRepository.findBySubdomain("shopb"))
+                .thenReturn(Optional.of(new TenantLookup(200L, "Shop B", "shopb", "locked", null)));
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> authService.switchShop(7L,
+                com.smartomni.auth.dto.SwitchShopRequest.builder().subdomain("shopb").build()));
+        assertEquals("TENANT_LOCKED", ex.getErrorCode());
+        verify(customerMembershipRepository, never()).join(any(), any());
+    }
+
+    @Test
+    @DisplayName("switch-shop: nhân viên không được dùng")
+    void testSwitchShop_StaffForbidden() {
+        when(userRepository.findById(1L)).thenReturn(Optional.of(sampleUser));
+
+        BusinessException ex = assertThrows(BusinessException.class, () -> authService.switchShop(1L,
+                com.smartomni.auth.dto.SwitchShopRequest.builder().subdomain("smartshop").build()));
+        assertEquals("FORBIDDEN_ROLE", ex.getErrorCode());
     }
 }

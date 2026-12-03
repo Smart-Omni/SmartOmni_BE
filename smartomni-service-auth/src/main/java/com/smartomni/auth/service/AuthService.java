@@ -5,6 +5,7 @@ import com.smartomni.auth.dto.ChangePasswordRequest;
 import com.smartomni.auth.dto.LoginRequest;
 import com.smartomni.auth.dto.RefreshTokenRequest;
 import com.smartomni.auth.dto.RegisterRequest;
+import com.smartomni.auth.dto.SwitchShopRequest;
 
 /**
  * Service interface cho nghiệp vụ xác thực người dùng, Refresh Token và Logout sử dụng Redis (UC-01, UC-02, UC-03).
@@ -74,4 +75,13 @@ public interface AuthService {
      * @param tenantId ID của Tenant bị khóa
      */
     void evictTenantSessions(Long tenantId);
+
+    /**
+     * CUSTOMER chuyển sang (hoặc tham gia) một cửa hàng khác mà không cần nhập lại mật khẩu:
+     * kiểm tra cửa hàng tồn tại và chưa khóa, ghi nhận membership, cấp access/refresh token cho cửa hàng đó.
+     *
+     * @param userId  ID khách hàng lấy từ access token hợp lệ
+     * @param request subdomain hoặc tenantId của cửa hàng đích
+     */
+    AuthResponse switchShop(Long userId, SwitchShopRequest request);
 }

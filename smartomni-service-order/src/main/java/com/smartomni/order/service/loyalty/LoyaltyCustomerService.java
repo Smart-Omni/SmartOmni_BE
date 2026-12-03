@@ -2,6 +2,7 @@ package com.smartomni.order.service.loyalty;
 
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.order.dto.loyalty.ClaimPointsRequest;
+import com.smartomni.order.dto.loyalty.CustomerShopDto;
 import com.smartomni.order.dto.loyalty.LoyaltyClaimDto;
 import com.smartomni.order.dto.loyalty.LoyaltyProfileDto;
 import lombok.RequiredArgsConstructor;
@@ -47,13 +48,9 @@ public class LoyaltyCustomerService {
                     HttpStatus.BAD_REQUEST, "INVALID_TOTAL_AMOUNT");
         }
 
-        // Verify customer belongs to the same tenant and is active with role 'customer'
-        List<String> roles = jdbcTemplate.query(
-                "SELECT role::text FROM users WHERE tenant_id = ? AND id = ? AND status = 'active'",
-                (rs, rowNum) -> rs.getString("role"),
-                tenantId, customerId);
-        if (roles.isEmpty() || !"customer".equalsIgnoreCase(roles.get(0))) {
-            throw new BusinessException("Only active CUSTOMER users of this tenant can claim loyalty points",
+        // Verify the global customer account is active and has joined this shop (V37 membership)
+        if (!isActiveShopCustomer(jdbcTemplate, tenantId, customerId)) {
+            throw new BusinessException("Only active CUSTOMER members of this shop can claim loyalty points",
                     HttpStatus.FORBIDDEN, "FORBIDDEN_CUSTOMER_ROLE");
         }
 
@@ -296,6 +293,54 @@ public class LoyaltyCustomerService {
             default -> throw new BusinessException("platform must be shopee or tiktok_shop",
                     HttpStatus.BAD_REQUEST, "INVALID_PLATFORM");
         };
+    }
+
+    /**
+     * Shops the customer has joined, across tenants (works with a token that has no shop yet).
+     * Reads rely on the V37 RLS policies keyed on app.auth_user_id: own memberships, member shops,
+     * own point accounts.
+     */
+    @Transactional(readOnly = true)
+    public List<CustomerShopDto> listMyShops(Long customerId) {
+        if (customerId == null) {
+            throw new BusinessException("Customer JWT with valid userId is required",
+                    HttpStatus.FORBIDDEN, "USER_ID_MISSING");
+        }
+        jdbcTemplate.queryForObject("SELECT set_config('app.auth_user_id', ?, true)", String.class,
+                customerId.toString());
+        return jdbcTemplate.query(
+                "SELECT m.tenant_id, t.subdomain, t.name, t.status::text AS status, m.joined_at, "
+                        + "COALESCE(a.total_points, 0) AS points "
+                        + "FROM customer_shop_memberships m "
+                        + "JOIN tenants t ON t.id = m.tenant_id "
+                        + "LEFT JOIN loyalty_point_accounts a ON a.tenant_id = m.tenant_id AND a.customer_id = m.customer_id "
+                        + "WHERE m.customer_id = ? "
+                        + "ORDER BY m.joined_at, m.tenant_id",
+                (rs, rowNum) -> {
+                    long points = rs.getLong("points");
+                    return CustomerShopDto.builder()
+                            .tenantId(rs.getLong("tenant_id"))
+                            .subdomain(rs.getString("subdomain"))
+                            .name(rs.getString("name"))
+                            .logoUrl(null)
+                            .points(points)
+                            .tier(LoyaltyTierCalculator.buildProfile(customerId, rs.getLong("tenant_id"), points).getTier())
+                            .locked("locked".equalsIgnoreCase(rs.getString("status")))
+                            .joinedAt(toInstant(rs.getTimestamp("joined_at")))
+                            .build();
+                },
+                customerId);
+    }
+
+    /** Active global CUSTOMER account that has joined the shop (customer_shop_memberships, V37). */
+    static boolean isActiveShopCustomer(JdbcTemplate jdbcTemplate, Long tenantId, Long customerId) {
+        List<String> roles = jdbcTemplate.query(
+                "SELECT u.role::text AS role FROM users u "
+                        + "JOIN customer_shop_memberships m ON m.customer_id = u.id AND m.tenant_id = ? "
+                        + "WHERE u.id = ? AND u.status = 'active'",
+                (rs, rowNum) -> rs.getString("role"),
+                tenantId, customerId);
+        return !roles.isEmpty() && "customer".equalsIgnoreCase(roles.get(0));
     }
 
     private static void requireCustomerTenantContext(Long customerId, Long tenantId) {

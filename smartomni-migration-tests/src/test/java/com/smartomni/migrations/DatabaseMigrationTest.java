@@ -171,22 +171,25 @@ class DatabaseMigrationTest {
             for (var future : futures) {
                 applied += future.get(60, java.util.concurrent.TimeUnit.SECONDS);
             }
-            assertEquals(36, applied);
+            assertEquals(MigrationCatalog.count(), applied);
         } finally {
             start.countDown();
             executor.shutdownNow();
         }
         assertEquals(0, flyway(url).migrate().migrationsExecuted);
         try (Connection admin = connect(url, "postgres")) {
-            assertEquals(61, count(admin,
-                    "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename <> 'flyway_schema_history'"));
-            assertEquals(61, count(admin,
-                    "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
-            assertEquals(24, count(admin,
-                    "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace AND typtype='e'"));
+            // Floors catch dropped objects; tables/enums added by later migrations need no test edit.
+            assertTrue(count(admin,
+                    "SELECT count(*) FROM pg_tables WHERE schemaname='public' AND tablename <> 'flyway_schema_history'") >= 62);
+            // Every application table must have forced RLS.
+            assertEquals(0, count(admin,
+                    "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace AND relkind='r' "
+                            + "AND relname <> 'flyway_schema_history' AND NOT (relrowsecurity AND relforcerowsecurity)"));
+            assertTrue(count(admin,
+                    "SELECT count(*) FROM pg_type WHERE typnamespace='public'::regnamespace AND typtype='e'") >= 24);
             assertTrue(count(admin,
                     "SELECT count(*) FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'") > 50);
-            assertEquals(36, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(MigrationCatalog.count(), count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
             assertEquals(1, count(admin, "SELECT count(*) FROM information_schema.columns WHERE table_name='product_skus' AND column_name='cost_price' AND is_nullable='YES'"));
             assertEquals(5, count(admin,
                     "SELECT count(*) FROM pg_class WHERE relname IN ('sales_calendar_decisions','ai_planning_configs','ai_advisor_snapshots','ai_conversations','ai_messages') AND relrowsecurity AND relforcerowsecurity"));
@@ -432,9 +435,11 @@ class DatabaseMigrationTest {
                     "INSERT INTO marketplace_connections(tenant_id,platform,shop_id) VALUES (1,'shopee','shop-a'),(1,'storefront','web')");
             execute(admin,
                     "INSERT INTO users(tenant_id,email,password_hash,role) VALUES "
-                            + "(1,'one@example.test','test-hash','customer'),"
-                            + "(2,'two@example.test','test-hash','customer'),"
+                            + "(NULL,'one@example.test','test-hash','customer'),"
+                            + "(NULL,'two@example.test','test-hash','customer'),"
                             + "(1,'manager@example.test','test-hash','manager')");
+            // V37: customers are global accounts; loyalty rows need a shop membership.
+            execute(admin, "INSERT INTO customer_shop_memberships(tenant_id,customer_id) VALUES (1,1),(2,2)");
             execute(admin,
                     "INSERT INTO orders(tenant_id,connection_id,platform,platform_order_id,status,total_amount,completed_at,eligible_for_points_at) VALUES "
                             + "(1,1,'shopee','pending','pending',500999,now()-interval '10 days',now()-interval '1 day'),"
@@ -557,13 +562,13 @@ class DatabaseMigrationTest {
             invitationsBefore = count(admin, "SELECT count(*) FROM staff_invitations");
         }
 
-        assertEquals(16, flyway(url).migrate().migrationsExecuted);
+        assertEquals(MigrationCatalog.countAfter("20"), flyway(url).migrate().migrationsExecuted);
 
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(usersBefore, count(admin, "SELECT count(*) FROM users"));
             assertEquals(historyBefore, count(admin, "SELECT count(*) FROM order_status_history"));
             assertEquals(invitationsBefore, count(admin, "SELECT count(*) FROM staff_invitations"));
-            assertEquals(36, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(MigrationCatalog.count(), count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@a.test'"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@b.test'"));
             assertEquals(3, count(admin, "SELECT count(*) FROM users WHERE role='manager'"));
@@ -589,7 +594,7 @@ class DatabaseMigrationTest {
             assertThrows(Exception.class, () -> execute(admin,
                     "INSERT INTO staff_invitations(tenant_id,invited_email,role,invited_by,expires_at) "
                             + "VALUES (1,'x@a.test','STAFF',2,now()+interval '1 day')"));
-            assertEquals(61, count(admin, "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace "
+            assertEquals(62, count(admin, "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace "
                     + "AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
             execute(admin, Files.readString(Path.of("..", "scripts", "db", "verify-schema.sql")));
         }
@@ -645,7 +650,7 @@ class DatabaseMigrationTest {
         assertThrows(FlywayException.class, invalid::migrate);
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(0, count(admin, "SELECT count(*) FROM pg_tables WHERE tablename='should_rollback'"));
-            assertEquals(36, count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
+            assertEquals(MigrationCatalog.count(), count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
         }
     }
 
@@ -669,7 +674,7 @@ class DatabaseMigrationTest {
         Flyway baseline = Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
                 .defaultSchema("public").baselineVersion("5").load();
         baseline.baseline();
-        assertEquals(31, flyway(url).migrate().migrationsExecuted);
+        assertEquals(MigrationCatalog.countAfter("5"), flyway(url).migrate().migrationsExecuted);
         try (var context = boot(url)) {
             assertNotNull(context.getBean(EntityManagerFactory.class));
         }
@@ -903,6 +908,74 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    void v37MakesCustomersGlobalAndKeepsLoyaltyPerShop() throws Exception {
+        String url = newDatabase();
+        Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
+                .defaultSchema("public").target("36").load().migrate();
+        try (Connection admin = connect(url, "postgres")) {
+            execute(admin, "INSERT INTO tenants(name,subdomain) VALUES ('Shop A','shop-a'),('Shop B','shop-b')");
+            execute(admin, "INSERT INTO marketplace_connections(tenant_id,platform,shop_id) VALUES (1,'shopee','a'),(2,'shopee','b')");
+            execute(admin, "INSERT INTO users(tenant_id,email,password_hash,role) VALUES "
+                    + "(1,'cust@a.test','h','customer'),(1,'admin@a.test','h','tenant_admin'),"
+                    + "(2,'admin@b.test','h','tenant_admin'),(2,'other@b.test','h','customer')");
+            execute(admin, "INSERT INTO orders(tenant_id,connection_id,platform,platform_order_id,status,total_amount,completed_at,eligible_for_points_at) VALUES "
+                    + "(1,1,'shopee','a-1','completed',300000,now()-interval '20 days',now()-interval '5 days'),"
+                    + "(2,2,'shopee','b-1','completed',700000,now()-interval '20 days',now()-interval '5 days')");
+            execute(admin, "SET app.user_role = 'super_admin'");
+            execute(admin, "INSERT INTO loyalty_claims(tenant_id,order_id,customer_id,points_awarded) VALUES (1,1,1,300)");
+        }
+
+        assertEquals(1, flyway(url).migrate().migrationsExecuted);
+
+        try (Connection admin = connect(url, "postgres")) {
+            assertEquals(0, count(admin, "SELECT count(*) FROM users WHERE role='customer' AND tenant_id IS NOT NULL"));
+            assertEquals(2, count(admin, "SELECT count(*) FROM users WHERE role='tenant_admin' AND tenant_id IS NOT NULL"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM customer_shop_memberships WHERE tenant_id=1 AND customer_id=1"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM customer_shop_memberships WHERE tenant_id=2 AND customer_id=4"));
+            assertEquals(300, count(admin, "SELECT total_points FROM loyalty_point_accounts WHERE tenant_id=1 AND customer_id=1"));
+            execute(admin, Files.readString(Path.of("..", "scripts", "db", "verify-schema.sql")));
+        }
+
+        try (Connection app = connect(url, "smartomni_app")) {
+            app.setAutoCommit(false);
+            // Shop B sees its own staff and member customers, never shop A's customer before they join.
+            RlsSession.set(app, "app.tenant_id", "2");
+            RlsSession.set(app, "app.user_role", "customer");
+            assertEquals(0, count(app, "SELECT count(*) FROM users WHERE id=1"));
+            assertEquals(1, count(app, "SELECT count(*) FROM users WHERE id=4"));
+            // Without membership the claim is rejected (trigger cannot see the user, FK has no parent).
+            assertThrows(Exception.class, () -> execute(app,
+                    "INSERT INTO loyalty_claims(tenant_id,order_id,customer_id,points_awarded) VALUES (2,2,1,1)"));
+            app.rollback();
+
+            // The customer joins shop B (login / switch-shop) and can now earn there, separately from shop A.
+            RlsSession.set(app, "app.tenant_id", "2");
+            RlsSession.set(app, "app.user_role", "customer");
+            execute(app, "INSERT INTO customer_shop_memberships(tenant_id,customer_id) VALUES (2,1)");
+            execute(app, "INSERT INTO loyalty_claims(tenant_id,order_id,customer_id,points_awarded) VALUES (2,2,1,1)");
+            assertEquals(700, count(app, "SELECT total_points FROM loyalty_point_accounts WHERE customer_id=1"));
+            assertEquals(1, count(app, "SELECT count(*) FROM users WHERE id=1"));
+            // A shop cannot update a global customer account.
+            assertEquals(0, count(app, "WITH u AS (UPDATE users SET full_name='x' WHERE id=1 RETURNING 1) SELECT count(*) FROM u"));
+            // A shop cannot add a membership for another shop.
+            assertThrows(Exception.class, () -> execute(app,
+                    "INSERT INTO customer_shop_memberships(tenant_id,customer_id) VALUES (1,4)"));
+            app.rollback();
+
+            // Customer-wide reads (no tenant): own memberships, member shops and own point accounts only.
+            RlsSession.set(app, "app.tenant_id", "");
+            RlsSession.set(app, "app.user_role", "customer");
+            RlsSession.set(app, "app.auth_user_id", "1");
+            execute(app, "SELECT 1");
+            assertEquals(1, count(app, "SELECT count(*) FROM customer_shop_memberships"));
+            assertEquals(1, count(app, "SELECT count(*) FROM tenants t JOIN customer_shop_memberships m ON m.tenant_id = t.id"));
+            assertEquals(1, count(app, "SELECT count(*) FROM loyalty_point_accounts"));
+            assertEquals(0, count(app, "SELECT count(*) FROM loyalty_claims"));
+            app.rollback();
+        }
+    }
+
+    @Test
     void v36BackfillsSkuCostPriceUnderRlsAndRejectsNegativeValues() throws Exception {
         String url = newDatabase();
         Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
@@ -914,7 +987,8 @@ class DatabaseMigrationTest {
             execute(admin, "INSERT INTO ai_planning_configs(tenant_id,sku_id,lead_time_days,safety_stock_days,moq,cost_price) "
                     + "VALUES (1,NULL,7,3,1,99999),(1,1,7,3,1,125000)");
         }
-        assertEquals(1, flyway(url).migrate().migrationsExecuted);
+        assertEquals(1, Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
+                .defaultSchema("public").target("36").load().migrate().migrationsExecuted);
         try (Connection app = connect(url, "smartomni_app")) {
             app.setAutoCommit(false);
             RlsSession.set(app, "app.tenant_id", "1");

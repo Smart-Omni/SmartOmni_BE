@@ -116,6 +116,31 @@ public class UserServiceImpl implements UserService {
         }
     }
 
+    /** CUSTOMER accounts are global and self-registered; a shop cannot create one or turn staff into one. */
+    private static void rejectShopManagedCustomer(String callerRole, User.UserRole newRole) {
+        if (newRole == User.UserRole.CUSTOMER && !"SUPER_ADMIN".equalsIgnoreCase(callerRole)) {
+            throw new BusinessException("Khách hàng tự đăng ký tài khoản dùng chung, cửa hàng không tạo/gán vai trò CUSTOMER",
+                    HttpStatus.BAD_REQUEST, "CUSTOMER_SELF_REGISTER");
+        }
+    }
+
+    /**
+     * Shop staff manage only staff of their own shop. CUSTOMER accounts are global (shared by every shop),
+     * so only SUPER_ADMIN may change them; a shop sees its member customers read-only.
+     */
+    private static void requireManageableUser(User caller, String callerRole, User target, String message) {
+        if ("SUPER_ADMIN".equalsIgnoreCase(callerRole)) {
+            return;
+        }
+        if (target.getRole() == User.UserRole.CUSTOMER) {
+            throw new BusinessException("Tài khoản khách hàng dùng chung mọi cửa hàng, cửa hàng không được thay đổi",
+                    HttpStatus.FORBIDDEN, "CUSTOMER_GLOBAL_ACCOUNT");
+        }
+        if (caller.getTenantId() == null || !Objects.equals(caller.getTenantId(), target.getTenantId())) {
+            throw new BusinessException(message, HttpStatus.FORBIDDEN, "FORBIDDEN");
+        }
+    }
+
     private void setRlsContext(String name, String value) {
         if (entityManager != null && TransactionSynchronizationManager.isActualTransactionActive()) {
             RlsSession.set(entityManager, name, value);
@@ -137,6 +162,7 @@ public class UserServiceImpl implements UserService {
         if (newRole == User.UserRole.SUPER_ADMIN) {
             throw new BusinessException("Không được tạo tài khoản SUPER_ADMIN", HttpStatus.FORBIDDEN, "FORBIDDEN");
         }
+        rejectShopManagedCustomer(callerRole, newRole);
 
         // Check duplicate email within tenant
         if (userRepository.findByEmailAndTenantId(request.getEmail(), tenantId).isPresent()) {
@@ -216,10 +242,7 @@ public class UserServiceImpl implements UserService {
                 .orElseThrow(() -> new ResourceNotFoundException("Target user not found"));
 
         // Tenant check
-        if (!"SUPER_ADMIN".equalsIgnoreCase(callerRole) &&
-                !Objects.equals(caller.getTenantId(), target.getTenantId())) {
-            throw new BusinessException("Không có quyền cập nhật người dùng này", HttpStatus.FORBIDDEN, "FORBIDDEN");
-        }
+        requireManageableUser(caller, callerRole, target, "Không có quyền cập nhật người dùng này");
 
         if (request.getFullName() != null) {
             target.setFullName(request.getFullName().trim());
@@ -235,6 +258,7 @@ public class UserServiceImpl implements UserService {
             if (newRole == User.UserRole.SUPER_ADMIN) {
                 throw new BusinessException("Không được cấp SUPER_ADMIN", HttpStatus.FORBIDDEN, "FORBIDDEN");
             }
+            rejectShopManagedCustomer(callerRole, newRole);
             target.setRole(newRole);
         }
 
@@ -252,10 +276,7 @@ public class UserServiceImpl implements UserService {
         User target = userRepository.findByIdForUpdate(targetUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Target user not found"));
 
-        if (!"SUPER_ADMIN".equalsIgnoreCase(callerRole) &&
-                !Objects.equals(caller.getTenantId(), target.getTenantId())) {
-            throw new BusinessException("Không có quyền thay đổi trạng thái người dùng này", HttpStatus.FORBIDDEN, "FORBIDDEN");
-        }
+        requireManageableUser(caller, callerRole, target, "Không có quyền thay đổi trạng thái người dùng này");
 
         User.UserStatus newStatus;
         try {
@@ -291,10 +312,7 @@ public class UserServiceImpl implements UserService {
                 .orElseThrow(() -> new ResourceNotFoundException("Target user not found"));
 
         // Tenant check
-        if (!"SUPER_ADMIN".equalsIgnoreCase(callerRole) &&
-                !Objects.equals(caller.getTenantId(), target.getTenantId())) {
-            throw new BusinessException("Không có quyền gán role cho người dùng này", HttpStatus.FORBIDDEN, "FORBIDDEN");
-        }
+        requireManageableUser(caller, callerRole, target, "Không có quyền gán role cho người dùng này");
 
         // Self-demotion check: admin cannot remove own ADMIN role
         if (callerUserId.equals(targetUserId) && !caller.getRole().name().equals(User.UserRole.SUPER_ADMIN.name())) {
@@ -317,6 +335,7 @@ public class UserServiceImpl implements UserService {
         if (newRole == User.UserRole.SUPER_ADMIN) {
             throw new BusinessException("Không được gán role SUPER_ADMIN", HttpStatus.FORBIDDEN, "FORBIDDEN");
         }
+        rejectShopManagedCustomer(callerRole, newRole);
         long nextVersion = target.getTokenVersion() + 1;
         stringRedisTemplate.opsForValue().set(UserAccessState.key(targetUserId),
                 UserAccessState.active(nextVersion));
