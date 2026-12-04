@@ -14,6 +14,12 @@ public final class PublicEndpointPaths {
             "/error"
     };
 
+    /**
+     * Public storefront chatbot. Skips JWT/tenant filters so a stale token cannot break an anonymous call;
+     * the controller opens the tenant scope from the path itself.
+     */
+    public static final String STOREFRONT_CHAT_PREFIX = "/api/v1/ai/public/storefront/";
+
     private static final String AUTH_CHANGE_PASSWORD = "/api/v1/auth/change-password";
     /** Requires the customer's access token, so the JWT filter must run on it. */
     public static final String AUTH_SWITCH_SHOP = "/api/v1/auth/switch-shop";
@@ -47,6 +53,7 @@ public final class PublicEndpointPaths {
         return path.startsWith("/api/v1/auth/")
                 || "/api/v1/auth".equals(path)
                 || path.startsWith("/api/v1/tenants/onboarding")
+                || path.startsWith(STOREFRONT_CHAT_PREFIX)
                 || "/error".equals(path)
                 || path.startsWith("/error/");
     }
