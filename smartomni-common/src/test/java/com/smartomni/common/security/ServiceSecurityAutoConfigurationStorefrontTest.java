@@ -41,6 +41,21 @@ class ServiceSecurityAutoConfigurationStorefrontTest {
         public String merchantList() {
             return "merchant-ok";
         }
+
+        @PostMapping("/api/v1/ai/public/storefront/shop/chat")
+        public String storefrontChat() {
+            return "chat-ok";
+        }
+
+        @GetMapping("/api/v1/ai/public/storefront/shop/chat")
+        public String storefrontChatGet() {
+            return "chat-get";
+        }
+
+        @PostMapping("/api/v1/ai/advisor/conversations")
+        public String advisor() {
+            return "advisor-ok";
+        }
     }
 
     @SpringBootConfiguration
@@ -67,6 +82,22 @@ class ServiceSecurityAutoConfigurationStorefrontTest {
         mockMvc.perform(get("/api/v1/products/public/by-subdomain/shop"))
                 .andExpect(status().isOk())
                 .andExpect(content().string("public-ok"));
+    }
+
+    @Test
+    void anonymousShopperCanPostToStorefrontChatEvenWithAStaleToken() throws Exception {
+        mockMvc.perform(post("/api/v1/ai/public/storefront/shop/chat"))
+                .andExpect(status().isOk())
+                .andExpect(content().string("chat-ok"));
+        mockMvc.perform(post("/api/v1/ai/public/storefront/shop/chat").header("Authorization", "Bearer expired.token.value"))
+                .andExpect(status().isOk())
+                .andExpect(content().string("chat-ok"));
+    }
+
+    @Test
+    void storefrontChatPermitIsPostOnlyAndAdvisorStillRequiresJwt() throws Exception {
+        mockMvc.perform(get("/api/v1/ai/public/storefront/shop/chat")).andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/api/v1/ai/advisor/conversations")).andExpect(status().isUnauthorized());
     }
 
     @Test

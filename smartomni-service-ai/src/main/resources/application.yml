@@ -41,6 +41,15 @@ smartomni:
       - lvh.me
       - smartomni.local
       - localhost
+  services:
+    catalog-url: ${SMARTOMNI_SERVICES_CATALOG_URL:http://localhost:8083}
+    tenant-url: ${SMARTOMNI_SERVICES_TENANT_URL:http://localhost:8082}
+  storefront-chat:
+    enabled: ${STOREFRONT_CHAT_ENABLED:true}
+    ip-limit: 20
+    ip-window-minutes: 10
+    shop-limit: 500
+    shop-window-minutes: 60
   ai-python-service:
     base-url: ${PYTHON_AI_BASE_URL:http://localhost:8000}
   gemini:

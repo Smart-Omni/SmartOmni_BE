@@ -44,6 +44,14 @@ public class GeminiLlmClient {
     }
 
     public String generateReply(String systemInstruction, List<ChatTurn> history, String userPrompt) {
+        return generateReply(systemInstruction, history, userPrompt, null);
+    }
+
+    /**
+     * Same as {@link #generateReply(String, List, String)} with per-call generation settings.
+     * A {@code null} options (or null fields) falls back to the configured temperature / max output tokens.
+     */
+    public String generateReply(String systemInstruction, List<ChatTurn> history, String userPrompt, GenerationOptions options) {
         if (!StringUtils.hasText(properties.getApiKey())) {
             throw new BusinessException(
                     "Chưa cấu hình GEMINI_API_KEY trên hệ thống.",
@@ -56,7 +64,7 @@ public class GeminiLlmClient {
         String model = getModelName();
         String url = baseUrl + "/v1beta/models/" + model + ":generateContent";
 
-        Map<String, Object> body = buildRequestBody(systemInstruction, history, userPrompt);
+        Map<String, Object> body = buildRequestBody(systemInstruction, history, userPrompt, options);
 
         try {
             JsonNode response = webClient.post()
@@ -111,7 +119,8 @@ public class GeminiLlmClient {
         }
     }
 
-    private Map<String, Object> buildRequestBody(String systemInstruction, List<ChatTurn> history, String userPrompt) {
+    Map<String, Object> buildRequestBody(String systemInstruction, List<ChatTurn> history, String userPrompt,
+                                         GenerationOptions options) {
         Map<String, Object> payload = new LinkedHashMap<>();
 
         if (StringUtils.hasText(systemInstruction)) {
@@ -141,10 +150,18 @@ public class GeminiLlmClient {
         ));
         payload.put("contents", contents);
 
-        payload.put("generationConfig", Map.of(
-                "temperature", properties.getTemperature(),
-                "maxOutputTokens", properties.getMaxOutputTokens()
-        ));
+        Map<String, Object> generationConfig = new LinkedHashMap<>();
+        generationConfig.put("temperature",
+                options != null && options.temperature() != null ? options.temperature() : properties.getTemperature());
+        generationConfig.put("maxOutputTokens",
+                options != null && options.maxOutputTokens() != null ? options.maxOutputTokens() : properties.getMaxOutputTokens());
+        if (options != null && StringUtils.hasText(options.responseMimeType())) {
+            generationConfig.put("responseMimeType", options.responseMimeType());
+        }
+        if (options != null && options.responseSchema() != null) {
+            generationConfig.put("responseSchema", options.responseSchema());
+        }
+        payload.put("generationConfig", generationConfig);
         return payload;
     }
 
@@ -171,4 +188,13 @@ public class GeminiLlmClient {
     }
 
     public record ChatTurn(String role, String content) {}
+
+    /**
+     * Per-call overrides for {@code generationConfig}. Null fields keep the configured defaults;
+     * {@code responseMimeType} / {@code responseSchema} are sent only when set (e.g. JSON mode).
+     */
+    public record GenerationOptions(Double temperature,
+                                    Integer maxOutputTokens,
+                                    String responseMimeType,
+                                    Map<String, Object> responseSchema) {}
 }
