@@ -9,7 +9,7 @@ actor "Payment Gateway (VNPay)" as PaymentGateway
 actor "Guest" as Guest
 actor "Authenticated User" as AuthenticatedUser
 actor "Super Admin" as SuperAdmin
-actor "Staff" as Staff
+actor "Manager" as Manager
 actor "Customer" as Customer
 rectangle "SMARTOMNI PLATFORM" {
   usecase "Log out of account" as UC1
@@ -18,8 +18,8 @@ rectangle "SMARTOMNI PLATFORM" {
   usecase "Update store profile" as UC4
   usecase "Customize Storefront appearance" as UC5
   usecase "Update store policies" as UC6
-  usecase "Add staff account" as UC7
-  usecase "Manage staff accounts" as UC8
+  usecase "Add manager account" as UC7
+  usecase "Manage manager accounts" as UC8
   usecase "View subscription plans" as UC9
   usecase "Request subscription refund" as UC10
   usecase "Authorize shop connection" as UC11
@@ -140,42 +140,42 @@ Marketplace -- UC50
 Marketplace -- UC51
 Marketplace -- UC52
 Marketplace -- UC74
-Staff -- UC60
-Staff -- UC61
-Staff -- UC62
-Staff -- UC63
-Staff -- UC64
-Staff -- UC65
-Staff -- UC66
-Staff -- UC67
-Staff -- UC68
-Staff -- UC69
-Staff -- UC70
-Staff -- UC71
-Staff -- UC72
-Staff -- UC73
-Staff -- UC74
-Staff -- UC75
-Staff -- UC76
-Staff -- UC77
-Staff -- UC78
-Staff -- UC79
-Staff -- UC80
-Staff -- UC81
-Staff -- UC82
-Staff -- UC83
-Staff -- UC84
-Staff -- UC85
-Staff -- UC86
-Staff -- UC87
-Staff -- UC88
-Staff -- UC89
-Staff -- UC90
-Staff -- UC92
-Staff -- UC93
-Staff -- UC94
-Staff -- UC95
-Staff -- UC96
+Manager -- UC60
+Manager -- UC61
+Manager -- UC62
+Manager -- UC63
+Manager -- UC64
+Manager -- UC65
+Manager -- UC66
+Manager -- UC67
+Manager -- UC68
+Manager -- UC69
+Manager -- UC70
+Manager -- UC71
+Manager -- UC72
+Manager -- UC73
+Manager -- UC74
+Manager -- UC75
+Manager -- UC76
+Manager -- UC77
+Manager -- UC78
+Manager -- UC79
+Manager -- UC80
+Manager -- UC81
+Manager -- UC82
+Manager -- UC83
+Manager -- UC84
+Manager -- UC85
+Manager -- UC86
+Manager -- UC87
+Manager -- UC88
+Manager -- UC89
+Manager -- UC90
+Manager -- UC92
+Manager -- UC93
+Manager -- UC94
+Manager -- UC95
+Manager -- UC96
 SuperAdmin -- UC53
 SuperAdmin -- UC54
 SuperAdmin -- UC55

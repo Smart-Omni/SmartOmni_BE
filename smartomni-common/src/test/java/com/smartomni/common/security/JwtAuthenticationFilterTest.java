@@ -224,8 +224,8 @@ class JwtAuthenticationFilterTest {
 
     @Test
     @DisplayName("JWT MANAGER hợp lệ thuộc tenant đi tiếp và nạp ROLE_MANAGER")
-    void staffTokenWithTenantAuthenticates() throws Exception {
-        String token = "staff-token";
+    void managerTokenWithTenantAuthenticates() throws Exception {
+        String token = "manager-token";
         MockHttpServletRequest request = new MockHttpServletRequest("PATCH", "/api/v1/orders/1/status");
         request.addHeader("Authorization", "Bearer " + token);
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -274,8 +274,8 @@ class JwtAuthenticationFilterTest {
 
     @Test
     @DisplayName("MANAGER chưa thuộc cửa hàng (tenantId=null) bị chặn ở API tenant nhưng được gọi /users/me và /users/me/invitations")
-    void unassignedStaffBlockedFromTenantApisButAllowedOnSelfEndpoints() throws Exception {
-        String token = "staff.unassigned.token";
+    void unassignedManagerBlockedFromTenantApisButAllowedOnSelfEndpoints() throws Exception {
+        String token = "manager.unassigned.token";
         when(tokenBlacklistValidator.isBlacklisted(token)).thenReturn(false);
         when(jwtTokenProvider.parseClaims(token)).thenReturn(mock(io.jsonwebtoken.Claims.class));
         when(jwtTokenProvider.getUserId(token)).thenReturn(20L);

@@ -459,7 +459,7 @@ class LoyaltyDatabaseIntegrationTest {
         }
     }
 
-    /** Staff belong to the tenant; customers are global (V37) and join the tenant through a membership. */
+    /** Managers belong to the tenant; customers are global (V37) and join the tenant through a membership. */
     private static long insertUser(Connection c, long tenantId, String email, String role) throws Exception {
         exec(c, "SET LOCAL app.user_role = 'super_admin'");
         boolean customer = "customer".equals(role);

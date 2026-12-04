@@ -18,7 +18,7 @@ public class TiktokTenantConnections {
         this.connections = connections;
     }
 
-    /** Admin or Staff of the current tenant; the connection must be CONNECTED. */
+    /** Admin or Manager of the current tenant; the connection must be CONNECTED. */
     public MarketplaceConnection requireConnected() {
         Long tenantId = TenantContext.getTenantId();
         if (tenantId == null) {
@@ -28,7 +28,7 @@ public class TiktokTenantConnections {
         if (!AppConstants.ROLE_TENANT_ADMIN.equalsIgnoreCase(role)
                 && !AppConstants.ROLE_ADMIN.equalsIgnoreCase(role)
                 && !AppConstants.ROLE_MANAGER.equalsIgnoreCase(role)) {
-            throw new BusinessException("Only Tenant Admin or Staff can access TikTok operations", HttpStatus.FORBIDDEN, "CATALOG_SYNC_FORBIDDEN");
+            throw new BusinessException("Only Tenant Admin or Manager can access TikTok operations", HttpStatus.FORBIDDEN, "CATALOG_SYNC_FORBIDDEN");
         }
         return connected(tenantId);
     }

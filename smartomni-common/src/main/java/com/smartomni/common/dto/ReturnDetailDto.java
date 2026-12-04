@@ -13,7 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * DTO representing detailed return & refund record for staff lookup and inspection.
+ * DTO representing detailed return & refund record for manager lookup and inspection.
  */
 @Data
 @Builder

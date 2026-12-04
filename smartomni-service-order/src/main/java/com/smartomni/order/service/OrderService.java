@@ -168,7 +168,7 @@ public class OrderService {
     }
 
     /**
-     * Cập nhật trạng thái đơn hàng (cho Staff hoặc Webhook).
+     * Cập nhật trạng thái đơn hàng (cho Manager hoặc Webhook).
      */
     @Transactional
     public Order updateStatus(Long orderId, Order.OrderStatus newStatus) {

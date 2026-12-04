@@ -1,16 +1,16 @@
 package com.smartomni.auth.service;
 
 import com.smartomni.auth.dto.AuthResponse;
-import com.smartomni.auth.dto.CreateStaffInvitationRequest;
-import com.smartomni.auth.dto.StaffInvitationResponse;
-import com.smartomni.auth.entity.StaffInvitation;
-import com.smartomni.auth.entity.StaffInvitation.InvitationStatus;
+import com.smartomni.auth.dto.CreateManagerInvitationRequest;
+import com.smartomni.auth.dto.ManagerInvitationResponse;
+import com.smartomni.auth.entity.ManagerInvitation;
+import com.smartomni.auth.entity.ManagerInvitation.InvitationStatus;
 import com.smartomni.auth.entity.User;
-import com.smartomni.auth.repository.StaffInvitationRepository;
+import com.smartomni.auth.repository.ManagerInvitationRepository;
 import com.smartomni.auth.repository.TenantLookupRepository;
 import com.smartomni.auth.repository.TenantLookupRepository.TenantLookup;
 import com.smartomni.auth.repository.UserRepository;
-import com.smartomni.auth.service.impl.StaffInvitationServiceImpl;
+import com.smartomni.auth.service.impl.ManagerInvitationServiceImpl;
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.common.security.JwtTokenProvider;
 import jakarta.persistence.EntityManager;
@@ -36,10 +36,10 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
-class StaffInvitationServiceTest {
+class ManagerInvitationServiceTest {
 
     @Mock
-    private StaffInvitationRepository staffInvitationRepository;
+    private ManagerInvitationRepository managerInvitationRepository;
 
     @Mock
     private UserRepository userRepository;
@@ -59,9 +59,9 @@ class StaffInvitationServiceTest {
     @Mock
     private EntityManager entityManager;
 
-    private StaffInvitationServiceImpl service;
+    private ManagerInvitationServiceImpl service;
 
-    private User staffUser;
+    private User managerUser;
     private TenantLookup sampleTenant;
 
     @BeforeEach
@@ -71,23 +71,23 @@ class StaffInvitationServiceTest {
                 org.mockito.ArgumentMatchers.<org.springframework.data.redis.core.script.RedisScript<Long>>any(),
                 anyList(), anyString())).thenReturn(1L);
 
-        service = new StaffInvitationServiceImpl(
-                staffInvitationRepository,
+        service = new ManagerInvitationServiceImpl(
+                managerInvitationRepository,
                 userRepository,
                 tenantLookupRepository,
                 jwtTokenProvider,
                 stringRedisTemplate,
                 entityManager);
 
-        staffUser = User.builder()
-                .email("staff@smartomni.vn")
+        managerUser = User.builder()
+                .email("manager@smartomni.vn")
                 .passwordHash("hashed")
-                .fullName("Staff User")
+                .fullName("Manager User")
                 .role(User.UserRole.MANAGER)
                 .status(User.UserStatus.ACTIVE)
                 .build();
-        staffUser.setId(20L);
-        staffUser.setTenantId(null);
+        managerUser.setId(20L);
+        managerUser.setTenantId(null);
 
         sampleTenant = new TenantLookup(100L, "ABC Store", "abc", "active", null);
     }
@@ -95,18 +95,18 @@ class StaffInvitationServiceTest {
     @Test
     @DisplayName("Tenant Admin gửi lời mời thành công -> 201 với thông tin cửa hàng")
     void createInvitation_Success() {
-        CreateStaffInvitationRequest req = new CreateStaffInvitationRequest("staff@smartomni.vn", "MANAGER");
-        when(userRepository.findByEmail("staff@smartomni.vn")).thenReturn(Optional.of(staffUser));
-        when(staffInvitationRepository.existsByTenantIdAndInvitedEmailIgnoreCaseAndStatus(
-                100L, "staff@smartomni.vn", InvitationStatus.PENDING)).thenReturn(false);
+        CreateManagerInvitationRequest req = new CreateManagerInvitationRequest("manager@smartomni.vn", "MANAGER");
+        when(userRepository.findByEmail("manager@smartomni.vn")).thenReturn(Optional.of(managerUser));
+        when(managerInvitationRepository.existsByTenantIdAndInvitedEmailIgnoreCaseAndStatus(
+                100L, "manager@smartomni.vn", InvitationStatus.PENDING)).thenReturn(false);
         when(tenantLookupRepository.findById(100L)).thenReturn(Optional.of(sampleTenant));
-        when(staffInvitationRepository.save(any(StaffInvitation.class))).thenAnswer(inv -> {
-            StaffInvitation s = inv.getArgument(0);
+        when(managerInvitationRepository.save(any(ManagerInvitation.class))).thenAnswer(inv -> {
+            ManagerInvitation s = inv.getArgument(0);
             s.setId(1L);
             return s;
         });
 
-        StaffInvitationResponse res = service.createInvitation(1L, 100L, req);
+        ManagerInvitationResponse res = service.createInvitation(1L, 100L, req);
 
         assertEquals(1L, res.getId());
         assertEquals(100L, res.getTenantId());
@@ -120,23 +120,23 @@ class StaffInvitationServiceTest {
     @DisplayName("Gửi lời mời với role STAFF (đã đổi tên) hoặc role lạ bị từ chối 400 INVALID_ROLE")
     void createInvitation_OldStaffRoleRejected() {
         for (String role : new String[]{"STAFF", "ADMIN"}) {
-            CreateStaffInvitationRequest req = new CreateStaffInvitationRequest("staff@smartomni.vn", role);
+            CreateManagerInvitationRequest req = new CreateManagerInvitationRequest("manager@smartomni.vn", role);
             BusinessException ex = assertThrows(BusinessException.class, () -> service.createInvitation(1L, 100L, req));
             assertEquals(HttpStatus.BAD_REQUEST, ex.getHttpStatus());
             assertEquals("INVALID_ROLE", ex.getErrorCode());
         }
-        verify(staffInvitationRepository, never()).save(any(StaffInvitation.class));
+        verify(managerInvitationRepository, never()).save(any(ManagerInvitation.class));
     }
 
     @Test
     @DisplayName("Gửi lời mời không chỉ định role -> mặc định MANAGER")
-    void createInvitation_DefaultsToStaff() {
-        CreateStaffInvitationRequest req = new CreateStaffInvitationRequest("staff@smartomni.vn", null);
-        when(userRepository.findByEmail("staff@smartomni.vn")).thenReturn(Optional.of(staffUser));
-        when(staffInvitationRepository.existsByTenantIdAndInvitedEmailIgnoreCaseAndStatus(
-                100L, "staff@smartomni.vn", InvitationStatus.PENDING)).thenReturn(false);
+    void createInvitation_DefaultsToManager() {
+        CreateManagerInvitationRequest req = new CreateManagerInvitationRequest("manager@smartomni.vn", null);
+        when(userRepository.findByEmail("manager@smartomni.vn")).thenReturn(Optional.of(managerUser));
+        when(managerInvitationRepository.existsByTenantIdAndInvitedEmailIgnoreCaseAndStatus(
+                100L, "manager@smartomni.vn", InvitationStatus.PENDING)).thenReturn(false);
         when(tenantLookupRepository.findById(100L)).thenReturn(Optional.of(sampleTenant));
-        when(staffInvitationRepository.save(any(StaffInvitation.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(managerInvitationRepository.save(any(ManagerInvitation.class))).thenAnswer(inv -> inv.getArgument(0));
 
         assertEquals("MANAGER", service.createInvitation(1L, 100L, req).getRole());
     }
@@ -144,7 +144,7 @@ class StaffInvitationServiceTest {
     @Test
     @DisplayName("Gửi lời mời thất bại 404 USER_NOT_FOUND khi email chưa đăng ký")
     void createInvitation_UserNotFound() {
-        CreateStaffInvitationRequest req = new CreateStaffInvitationRequest("missing@smartomni.vn", "MANAGER");
+        CreateManagerInvitationRequest req = new CreateManagerInvitationRequest("missing@smartomni.vn", "MANAGER");
         when(userRepository.findByEmail("missing@smartomni.vn")).thenReturn(Optional.empty());
 
         BusinessException ex = assertThrows(BusinessException.class,
@@ -156,9 +156,9 @@ class StaffInvitationServiceTest {
     @Test
     @DisplayName("Gửi lời mời thất bại 400 USER_ALREADY_IN_TENANT khi user đã thuộc cửa hàng khác")
     void createInvitation_UserAlreadyInTenant() {
-        staffUser.setTenantId(200L);
-        CreateStaffInvitationRequest req = new CreateStaffInvitationRequest("staff@smartomni.vn", "MANAGER");
-        when(userRepository.findByEmail("staff@smartomni.vn")).thenReturn(Optional.of(staffUser));
+        managerUser.setTenantId(200L);
+        CreateManagerInvitationRequest req = new CreateManagerInvitationRequest("manager@smartomni.vn", "MANAGER");
+        when(userRepository.findByEmail("manager@smartomni.vn")).thenReturn(Optional.of(managerUser));
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.createInvitation(1L, 100L, req));
@@ -169,10 +169,10 @@ class StaffInvitationServiceTest {
     @Test
     @DisplayName("Gửi lời mời thất bại 409 INVITATION_ALREADY_PENDING khi đang có lời mời PENDING")
     void createInvitation_AlreadyPending() {
-        CreateStaffInvitationRequest req = new CreateStaffInvitationRequest("staff@smartomni.vn", "MANAGER");
-        when(userRepository.findByEmail("staff@smartomni.vn")).thenReturn(Optional.of(staffUser));
-        when(staffInvitationRepository.existsByTenantIdAndInvitedEmailIgnoreCaseAndStatus(
-                100L, "staff@smartomni.vn", InvitationStatus.PENDING)).thenReturn(true);
+        CreateManagerInvitationRequest req = new CreateManagerInvitationRequest("manager@smartomni.vn", "MANAGER");
+        when(userRepository.findByEmail("manager@smartomni.vn")).thenReturn(Optional.of(managerUser));
+        when(managerInvitationRepository.existsByTenantIdAndInvitedEmailIgnoreCaseAndStatus(
+                100L, "manager@smartomni.vn", InvitationStatus.PENDING)).thenReturn(true);
 
         BusinessException ex = assertThrows(BusinessException.class,
                 () -> service.createInvitation(1L, 100L, req));
@@ -181,10 +181,10 @@ class StaffInvitationServiceTest {
     }
 
     @Test
-    @DisplayName("Staff chấp nhận lời mời -> cập nhật tenantId, hủy lời mời khác và cấp AuthResponse mới")
+    @DisplayName("Manager chấp nhận lời mời -> cập nhật tenantId, hủy lời mời khác và cấp AuthResponse mới")
     void acceptInvitation_Success_IssuesNewTokenWithTenant() {
-        StaffInvitation inv = StaffInvitation.builder()
-                .invitedEmail("staff@smartomni.vn")
+        ManagerInvitation inv = ManagerInvitation.builder()
+                .invitedEmail("manager@smartomni.vn")
                 .invitedUserId(20L)
                 .role("MANAGER")
                 .status(InvitationStatus.PENDING)
@@ -194,8 +194,8 @@ class StaffInvitationServiceTest {
         inv.setId(50L);
         inv.setTenantId(100L);
 
-        StaffInvitation other = StaffInvitation.builder()
-                .invitedEmail("staff@smartomni.vn")
+        ManagerInvitation other = ManagerInvitation.builder()
+                .invitedEmail("manager@smartomni.vn")
                 .invitedUserId(20L)
                 .role("MANAGER")
                 .status(InvitationStatus.PENDING)
@@ -205,14 +205,14 @@ class StaffInvitationServiceTest {
         other.setId(51L);
         other.setTenantId(101L);
 
-        when(userRepository.findById(20L)).thenReturn(Optional.of(staffUser));
-        when(staffInvitationRepository.findByIdForInvitee(50L, 20L, "staff@smartomni.vn"))
+        when(userRepository.findById(20L)).thenReturn(Optional.of(managerUser));
+        when(managerInvitationRepository.findByIdForInvitee(50L, 20L, "manager@smartomni.vn"))
                 .thenReturn(Optional.of(inv));
         when(tenantLookupRepository.findById(100L)).thenReturn(Optional.of(sampleTenant));
         when(userRepository.save(any(User.class))).thenAnswer(i -> i.getArgument(0));
-        when(staffInvitationRepository.save(any(StaffInvitation.class))).thenAnswer(i -> i.getArgument(0));
-        when(staffInvitationRepository.findOtherPendingForInvitee(
-                50L, 20L, "staff@smartomni.vn", InvitationStatus.PENDING))
+        when(managerInvitationRepository.save(any(ManagerInvitation.class))).thenAnswer(i -> i.getArgument(0));
+        when(managerInvitationRepository.findOtherPendingForInvitee(
+                50L, 20L, "manager@smartomni.vn", InvitationStatus.PENDING))
                 .thenReturn(List.of(other));
         when(jwtTokenProvider.generateToken(20L, "MANAGER", 100L, "abc", 0L))
                 .thenReturn("new.jwt.token.with.tenant");
@@ -228,10 +228,10 @@ class StaffInvitationServiceTest {
     }
 
     @Test
-    @DisplayName("Staff từ chối lời mời -> cập nhật status = DECLINED")
+    @DisplayName("Manager từ chối lời mời -> cập nhật status = DECLINED")
     void declineInvitation_Success() {
-        StaffInvitation inv = StaffInvitation.builder()
-                .invitedEmail("staff@smartomni.vn")
+        ManagerInvitation inv = ManagerInvitation.builder()
+                .invitedEmail("manager@smartomni.vn")
                 .invitedUserId(20L)
                 .role("MANAGER")
                 .status(InvitationStatus.PENDING)
@@ -241,13 +241,13 @@ class StaffInvitationServiceTest {
         inv.setId(50L);
         inv.setTenantId(100L);
 
-        when(userRepository.findById(20L)).thenReturn(Optional.of(staffUser));
-        when(staffInvitationRepository.findByIdForInvitee(50L, 20L, "staff@smartomni.vn"))
+        when(userRepository.findById(20L)).thenReturn(Optional.of(managerUser));
+        when(managerInvitationRepository.findByIdForInvitee(50L, 20L, "manager@smartomni.vn"))
                 .thenReturn(Optional.of(inv));
-        when(staffInvitationRepository.save(any(StaffInvitation.class))).thenAnswer(i -> i.getArgument(0));
+        when(managerInvitationRepository.save(any(ManagerInvitation.class))).thenAnswer(i -> i.getArgument(0));
         when(tenantLookupRepository.findById(100L)).thenReturn(Optional.of(sampleTenant));
 
-        StaffInvitationResponse res = service.declineInvitation(20L, 50L);
+        ManagerInvitationResponse res = service.declineInvitation(20L, 50L);
 
         assertEquals("DECLINED", res.getStatus());
         assertNotNull(res.getRespondedAt());

@@ -279,7 +279,7 @@ Table subscription_payments {
   Note: 'Giao dịch thanh toán NÂNG CẤP GÓI DỊCH VỤ. KHÔNG dùng cho đơn hàng khách mua.'
 }
 
-// ---------- Staff authentication ----------
+// ---------- Manager authentication ----------
 
 Table users {
   id bigint [pk, increment]
@@ -784,7 +784,7 @@ Table system_metric_alerts {
 
 // First eligible customer to claim a completed order receives its points.
 // V8 awards floor(total_amount / 1000) points; tier uses cumulative net earned points.
-// Rewards use a staff-defined threshold and do not consume points.
+// Rewards use a manager-defined threshold and do not consume points.
 
 Table customer_accounts {
   id bigint [pk, increment]

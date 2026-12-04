@@ -1,9 +1,9 @@
 package com.smartomni.auth.controller;
 
 import com.smartomni.auth.dto.AuthResponse;
-import com.smartomni.auth.dto.CreateStaffInvitationRequest;
-import com.smartomni.auth.dto.StaffInvitationResponse;
-import com.smartomni.auth.service.StaffInvitationService;
+import com.smartomni.auth.dto.CreateManagerInvitationRequest;
+import com.smartomni.auth.dto.ManagerInvitationResponse;
+import com.smartomni.auth.service.ManagerInvitationService;
 import com.smartomni.common.dto.ApiResponse;
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.common.tenant.TenantContext;
@@ -25,57 +25,57 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.List;
 
 /**
- * Controller cho các API mời nhân viên gia nhập cửa hàng (Staff Onboarding via Invitation).
+ * Controller cho các API mời nhân viên gia nhập cửa hàng (Manager Onboarding via Invitation).
  */
 @RestController
 @RequestMapping("/api/v1/users")
 @RequiredArgsConstructor
-public class StaffInvitationController {
+public class ManagerInvitationController {
 
-    private final StaffInvitationService staffInvitationService;
+    private final ManagerInvitationService managerInvitationService;
 
     @PreAuthorize("hasRole('TENANT_ADMIN')")
     @PostMapping("/invitations")
     @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<StaffInvitationResponse> createInvitation(@Valid @RequestBody CreateStaffInvitationRequest request) {
+    public ApiResponse<ManagerInvitationResponse> createInvitation(@Valid @RequestBody CreateManagerInvitationRequest request) {
         Long inviterUserId = resolveCurrentUserId();
         Long tenantId = TenantContext.getTenantId();
-        StaffInvitationResponse response = staffInvitationService.createInvitation(inviterUserId, tenantId, request);
+        ManagerInvitationResponse response = managerInvitationService.createInvitation(inviterUserId, tenantId, request);
         return ApiResponse.success("Gửi lời mời nhân viên thành công", response);
     }
 
     @PreAuthorize("hasRole('TENANT_ADMIN')")
     @GetMapping("/invitations")
-    public ApiResponse<List<StaffInvitationResponse>> listTenantInvitations() {
+    public ApiResponse<List<ManagerInvitationResponse>> listTenantInvitations() {
         Long tenantId = TenantContext.getTenantId();
-        return ApiResponse.success("Lấy danh sách lời mời thành công", staffInvitationService.listTenantInvitations(tenantId));
+        return ApiResponse.success("Lấy danh sách lời mời thành công", managerInvitationService.listTenantInvitations(tenantId));
     }
 
     @PreAuthorize("hasRole('TENANT_ADMIN')")
     @DeleteMapping("/invitations/{id}")
     public ApiResponse<Void> cancelInvitation(@PathVariable Long id) {
         Long tenantId = TenantContext.getTenantId();
-        staffInvitationService.cancelInvitation(tenantId, id);
+        managerInvitationService.cancelInvitation(tenantId, id);
         return ApiResponse.success("Hủy lời mời thành công", null);
     }
 
     @GetMapping("/me/invitations")
-    public ApiResponse<List<StaffInvitationResponse>> listMyInvitations() {
+    public ApiResponse<List<ManagerInvitationResponse>> listMyInvitations() {
         Long userId = resolveCurrentUserId();
-        return ApiResponse.success("Lấy danh sách lời mời cá nhân thành công", staffInvitationService.listMyInvitations(userId));
+        return ApiResponse.success("Lấy danh sách lời mời cá nhân thành công", managerInvitationService.listMyInvitations(userId));
     }
 
     @PostMapping("/me/invitations/{id}/accept")
     public ApiResponse<AuthResponse> acceptInvitation(@PathVariable Long id) {
         Long userId = resolveCurrentUserId();
-        AuthResponse response = staffInvitationService.acceptInvitation(userId, id);
+        AuthResponse response = managerInvitationService.acceptInvitation(userId, id);
         return ApiResponse.success("Chấp nhận lời mời thành công", response);
     }
 
     @PostMapping("/me/invitations/{id}/decline")
-    public ApiResponse<StaffInvitationResponse> declineInvitation(@PathVariable Long id) {
+    public ApiResponse<ManagerInvitationResponse> declineInvitation(@PathVariable Long id) {
         Long userId = resolveCurrentUserId();
-        StaffInvitationResponse response = staffInvitationService.declineInvitation(userId, id);
+        ManagerInvitationResponse response = managerInvitationService.declineInvitation(userId, id);
         return ApiResponse.success("Từ chối lời mời thành công", response);
     }
 
