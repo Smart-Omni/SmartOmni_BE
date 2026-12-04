@@ -260,7 +260,7 @@ public class TenantServiceImplTest {
 
     @Test
     @DisplayName("onboardTenant: Luồng MANAGER thành công gán vào Tenant có sẵn ở trạng thái DISABLED")
-    void testOnboardTenant_StaffRole_Success() {
+    void testOnboardTenant_ManagerRole_Success() {
         Tenant existingTenant = new Tenant();
         existingTenant.setId(10L);
         existingTenant.setName("Existing Store");
@@ -270,16 +270,16 @@ public class TenantServiceImplTest {
 
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .subdomain("existing-store")
-                .adminEmail("staff@existingstore.vn")
-                .adminFullName("Staff Member")
-                .adminPassword("StaffPass123@")
+                .adminEmail("manager@existingstore.vn")
+                .adminFullName("Manager Member")
+                .adminPassword("ManagerPass123@")
                 .contactPhone("0911223344")
                 .roleChoice("MANAGER")
                 .build();
 
         when(tenantRepository.findBySubdomain("existing-store")).thenReturn(Optional.of(existingTenant));
-        when(userRepository.findByEmail("staff@existingstore.vn")).thenReturn(Optional.empty());
-        when(passwordEncoder.encode("StaffPass123@")).thenReturn("hashed_staff_password");
+        when(userRepository.findByEmail("manager@existingstore.vn")).thenReturn(Optional.empty());
+        when(passwordEncoder.encode("ManagerPass123@")).thenReturn("hashed_manager_password");
         when(userRepository.save(any(TenantUser.class))).thenAnswer(i -> {
             TenantUser u = i.getArgument(0);
             u.setId(205L);
@@ -292,8 +292,8 @@ public class TenantServiceImplTest {
         assertEquals(10L, response.getId());
         assertEquals("existing-store", response.getSubdomain());
         assertEquals(205L, response.getAdminUserId());
-        assertEquals("staff@existingstore.vn", response.getAdminEmail());
-        assertEquals("Staff Member", response.getAdminFullName());
+        assertEquals("manager@existingstore.vn", response.getAdminEmail());
+        assertEquals("Manager Member", response.getAdminFullName());
 
         verify(userRepository).save(argThat(user ->
                 user.getRole() == TenantUser.UserRole.MANAGER
@@ -325,10 +325,10 @@ public class TenantServiceImplTest {
 
     @Test
     @DisplayName("onboardTenant: Luồng MANAGER thất bại khi không tìm thấy Tenant")
-    void testOnboardTenant_StaffRole_TenantNotFound() {
+    void testOnboardTenant_ManagerRole_TenantNotFound() {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .subdomain("nonexistent-store")
-                .adminEmail("staff@notfound.vn")
+                .adminEmail("manager@notfound.vn")
                 .roleChoice("MANAGER")
                 .build();
 
@@ -340,7 +340,7 @@ public class TenantServiceImplTest {
 
     @Test
     @DisplayName("onboardTenant: Luồng MANAGER thất bại khi Tenant đã bị khóa")
-    void testOnboardTenant_StaffRole_TenantLocked() {
+    void testOnboardTenant_ManagerRole_TenantLocked() {
         Tenant lockedTenant = new Tenant();
         lockedTenant.setId(11L);
         lockedTenant.setName("Locked Shop");
@@ -349,7 +349,7 @@ public class TenantServiceImplTest {
 
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .subdomain("locked-shop")
-                .adminEmail("staff@lockedshop.vn")
+                .adminEmail("manager@lockedshop.vn")
                 .roleChoice("MANAGER")
                 .build();
 
@@ -363,7 +363,7 @@ public class TenantServiceImplTest {
 
     @Test
     @DisplayName("onboardTenant: Luồng MANAGER thất bại khi email đã tồn tại")
-    void testOnboardTenant_StaffRole_DuplicateEmail() {
+    void testOnboardTenant_ManagerRole_DuplicateEmail() {
         Tenant existingTenant = new Tenant();
         existingTenant.setId(10L);
         existingTenant.setName("Existing Store");
@@ -372,12 +372,12 @@ public class TenantServiceImplTest {
 
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .subdomain("existing-store")
-                .adminEmail("staff-dup@store.vn")
+                .adminEmail("manager-dup@store.vn")
                 .roleChoice("MANAGER")
                 .build();
 
         when(tenantRepository.findBySubdomain("existing-store")).thenReturn(Optional.of(existingTenant));
-        when(userRepository.findByEmail("staff-dup@store.vn")).thenReturn(Optional.of(new TenantUser()));
+        when(userRepository.findByEmail("manager-dup@store.vn")).thenReturn(Optional.of(new TenantUser()));
 
         BusinessException ex = assertThrows(BusinessException.class, () -> tenantService.onboardTenant(request));
         assertEquals(HttpStatus.CONFLICT, ex.getHttpStatus());

@@ -12,7 +12,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * DTO for warehouse staff to submit physical return inspection results (Luồng 9 bước 9.5a, WF-05, DS-09).
+ * DTO for warehouse managers to submit physical return inspection results (Luồng 9 bước 9.5a, WF-05, DS-09).
  */
 @Data
 @Builder

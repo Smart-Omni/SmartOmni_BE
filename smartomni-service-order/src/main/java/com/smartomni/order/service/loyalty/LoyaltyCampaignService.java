@@ -35,9 +35,9 @@ public class LoyaltyCampaignService {
     private final JdbcTemplate jdbcTemplate;
 
     @Transactional
-    public LoyaltyCampaignDto createCampaign(Long staffUserId, Long tenantId, CreateCampaignRequest request) {
-        if (tenantId == null || staffUserId == null) {
-            throw new BusinessException("Authenticated tenant admin/staff context is required",
+    public LoyaltyCampaignDto createCampaign(Long managerUserId, Long tenantId, CreateCampaignRequest request) {
+        if (tenantId == null || managerUserId == null) {
+            throw new BusinessException("Authenticated tenant admin/manager context is required",
                     HttpStatus.FORBIDDEN, "TENANT_OR_USER_MISSING");
         }
         validateCampaignDates(request.getStartsAt(), request.getEndsAt());
@@ -79,7 +79,7 @@ public class LoyaltyCampaignService {
                 Long.class,
                 tenantId,
                 conn.id(),
-                staffUserId,
+                managerUserId,
                 request.getName().trim(),
                 request.getDiscountPercent(),
                 minOrderAmount,

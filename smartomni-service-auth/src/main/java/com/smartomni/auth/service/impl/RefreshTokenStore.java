@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit;
  * <ul>
  *   <li>{@code auth:refresh_token:<token>} = {@code <userId>:<tenantId>} (tenant empty when none).
  *       Tokens issued before V37 hold only {@code <userId>} and are reported as legacy.</li>
- *   <li>One live session per key: {@code auth:user_refresh:<userId>} for staff,
+ *   <li>One live session per key: {@code auth:user_refresh:<userId>} for managers,
  *       {@code auth:user_refresh:<userId>:<tenantId>} for customers, so a customer signing in to shop B
  *       keeps their shop A session.</li>
  *   <li>{@code auth:user_refresh_set:<userId>} lists every session key of the user, so logout,

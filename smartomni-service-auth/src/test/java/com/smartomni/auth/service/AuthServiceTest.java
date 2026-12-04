@@ -458,21 +458,21 @@ class AuthServiceTest {
 
     @Test
     @DisplayName("Đăng ký tài khoản MANAGER (Guest) không cần cửa hàng -> tenantId = null, role = MANAGER")
-    void testRegister_WithStaffRole_Success() {
+    void testRegister_WithManagerRole_Success() {
         com.smartomni.auth.dto.RegisterRequest request = com.smartomni.auth.dto.RegisterRequest.builder()
-                .email("staff.guest@smartshop.vn")
+                .email("manager.guest@smartshop.vn")
                 .password("Password123@")
-                .fullName("Staff Guest")
+                .fullName("Manager Guest")
                 .role("MANAGER")
                 .build();
 
-        when(userRepository.findByEmail("staff.guest@smartshop.vn")).thenReturn(Optional.empty());
+        when(userRepository.findByEmail("manager.guest@smartshop.vn")).thenReturn(Optional.empty());
         when(passwordEncoder.encode("Password123@")).thenReturn("$2a$10$encodedPassword");
 
         User savedUser = User.builder()
-                .email("staff.guest@smartshop.vn")
+                .email("manager.guest@smartshop.vn")
                 .passwordHash("$2a$10$encodedPassword")
-                .fullName("Staff Guest")
+                .fullName("Manager Guest")
                 .role(User.UserRole.MANAGER)
                 .status(User.UserStatus.ACTIVE)
                 .build();
@@ -485,11 +485,11 @@ class AuthServiceTest {
             assertNull(u.getTenantId());
             return savedUser;
         });
-        when(jwtTokenProvider.generateToken(7L, "MANAGER", null, null, 0L)).thenReturn("jwt.token.staff");
+        when(jwtTokenProvider.generateToken(7L, "MANAGER", null, null, 0L)).thenReturn("jwt.token.manager");
 
         AuthResponse response = authService.register(request);
 
-        assertEquals("jwt.token.staff", response.getAccessToken());
+        assertEquals("jwt.token.manager", response.getAccessToken());
         assertEquals("MANAGER", response.getUserInfo().getRole());
         assertNull(response.getUserInfo().getTenantId());
         assertNull(response.getUserInfo().getSubdomain());
@@ -817,7 +817,7 @@ class AuthServiceTest {
 
     @Test
     @DisplayName("switch-shop: nhân viên không được dùng")
-    void testSwitchShop_StaffForbidden() {
+    void testSwitchShop_ManagerForbidden() {
         when(userRepository.findById(1L)).thenReturn(Optional.of(sampleUser));
 
         BusinessException ex = assertThrows(BusinessException.class, () -> authService.switchShop(1L,

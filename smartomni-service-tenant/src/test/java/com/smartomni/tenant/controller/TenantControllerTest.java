@@ -230,11 +230,11 @@ class TenantControllerTest {
 
     @Test
     @DisplayName("POST /api/v1/tenants/onboarding: Thành công cho luồng MANAGER tham gia Tenant có sẵn")
-    void testOnboarding_StaffRole_Success() throws Exception {
+    void testOnboarding_ManagerRole_Success() throws Exception {
         TenantOnboardingRequest request = TenantOnboardingRequest.builder()
                 .subdomain("smart-store")
-                .adminEmail("staff@smartstore.vn")
-                .adminFullName("Staff Nguyen")
+                .adminEmail("manager@smartstore.vn")
+                .adminFullName("Manager Nguyen")
                 .roleChoice("MANAGER")
                 .build();
 
@@ -245,8 +245,8 @@ class TenantControllerTest {
                 .tenantUrl("https://smart-store.smartomni.vn")
                 .status("ACTIVE")
                 .adminUserId(105L)
-                .adminEmail("staff@smartstore.vn")
-                .adminFullName("Staff Nguyen")
+                .adminEmail("manager@smartstore.vn")
+                .adminFullName("Manager Nguyen")
                 .build();
 
         when(tenantService.onboardTenant(any(TenantOnboardingRequest.class))).thenReturn(response);
@@ -257,8 +257,8 @@ class TenantControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.success").value(true))
                 .andExpect(jsonPath("$.data.adminUserId").value(105))
-                .andExpect(jsonPath("$.data.adminEmail").value("staff@smartstore.vn"))
-                .andExpect(jsonPath("$.data.adminFullName").value("Staff Nguyen"));
+                .andExpect(jsonPath("$.data.adminEmail").value("manager@smartstore.vn"))
+                .andExpect(jsonPath("$.data.adminFullName").value("Manager Nguyen"));
     }
 
     @Test

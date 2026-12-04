@@ -4,7 +4,7 @@ Ngày test: 21/11/2026, bổ sung phần kiểm tra DTO/body sync product ngày 
 
 Chú thích: **PASS** = chạy đúng; **FAIL** = lỗi; **PARTIAL** = trả 200 nhưng dữ liệu sai/thiếu; **LOCAL** = không gọi sang simulator; **N/T** = chưa test.
 
-Mọi API SmartOmni bên dưới (trừ auth) cần header `Authorization: Bearer <JWT Tenant Admin/Staff>` và được gateway route `/api/v1/...` tới Integration Service (`:8086`). SmartOmni gọi simulator bằng chữ ký `app_key/timestamp/sign/shop_cipher` (client `TiktokOpenApiClient`).
+Mọi API SmartOmni bên dưới (trừ auth) cần header `Authorization: Bearer <JWT Tenant Admin/Manager>` và được gateway route `/api/v1/...` tới Integration Service (`:8086`). SmartOmni gọi simulator bằng chữ ký `app_key/timestamp/sign/shop_cipher` (client `TiktokOpenApiClient`).
 
 ## 1. Tóm tắt
 

@@ -26,7 +26,7 @@ class RefreshTokenStoreTest {
     }
 
     @Test
-    void customerSessionsAreKeyedPerShopAndStaffPerUser() {
+    void customerSessionsAreKeyedPerShopAndManagerPerUser() {
         assertEquals("auth:user_refresh:7:200", RefreshTokenStore.sessionKey(7L, 200L, true));
         assertEquals("auth:user_refresh:7:", RefreshTokenStore.sessionKey(7L, null, true));
         assertEquals("auth:user_refresh:1", RefreshTokenStore.sessionKey(1L, 100L, false));

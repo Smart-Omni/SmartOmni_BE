@@ -22,7 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Admin/Staff triggers for TikTok catalog sync, import, and push (stock
+ * Admin/Manager triggers for TikTok catalog sync, import, and push (stock
  * & price updates).
  */
 @Slf4j
