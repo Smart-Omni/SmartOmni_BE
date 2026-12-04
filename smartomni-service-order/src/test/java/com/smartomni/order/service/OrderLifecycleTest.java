@@ -106,7 +106,7 @@ class OrderLifecycleTest {
     }
 
     @Test
-    void staffCannotMoveToShipOrderToShippedManually() {
+    void managerCannotMoveToShipOrderToShippedManually() {
         TenantContext.setTenantId(TENANT_ID);
         sampleOrder.setStatus(Order.OrderStatus.TO_SHIP);
         when(orderRepository.findByIdAndTenantId(ORDER_ID, TENANT_ID)).thenReturn(Optional.of(sampleOrder));
@@ -119,7 +119,7 @@ class OrderLifecycleTest {
     }
 
     @Test
-    void staffCannotForceCompletedOrTriggerSideEffects() {
+    void managerCannotForceCompletedOrTriggerSideEffects() {
         TenantContext.setTenantId(TENANT_ID);
         sampleOrder.setStatus(Order.OrderStatus.PENDING);
         when(orderRepository.findByIdAndTenantId(ORDER_ID, TENANT_ID)).thenReturn(Optional.of(sampleOrder));

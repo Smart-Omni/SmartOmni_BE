@@ -116,7 +116,7 @@ public class UserServiceImpl implements UserService {
         }
     }
 
-    /** CUSTOMER accounts are global and self-registered; a shop cannot create one or turn staff into one. */
+    /** CUSTOMER accounts are global and self-registered; a shop cannot create one or turn a manager into one. */
     private static void rejectShopManagedCustomer(String callerRole, User.UserRole newRole) {
         if (newRole == User.UserRole.CUSTOMER && !"SUPER_ADMIN".equalsIgnoreCase(callerRole)) {
             throw new BusinessException("Khách hàng tự đăng ký tài khoản dùng chung, cửa hàng không tạo/gán vai trò CUSTOMER",
@@ -125,7 +125,7 @@ public class UserServiceImpl implements UserService {
     }
 
     /**
-     * Shop staff manage only staff of their own shop. CUSTOMER accounts are global (shared by every shop),
+     * Shop admins manage only managers of their own shop. CUSTOMER accounts are global (shared by every shop),
      * so only SUPER_ADMIN may change them; a shop sees its member customers read-only.
      */
     private static void requireManageableUser(User caller, String callerRole, User target, String message) {

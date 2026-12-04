@@ -53,7 +53,7 @@ class TiktokTenantConnectionsTest {
     }
 
     @Test
-    void staffCanResolveConnectedShopButLegacyStaffCannot() {
+    void managerCanResolveConnectedShopButLegacyStaffCannot() {
         MarketplaceConnectionRepository repository = mock(MarketplaceConnectionRepository.class);
         MarketplaceConnection connection = new MarketplaceConnection();
         connection.setTenantId(42L);

@@ -1,16 +1,16 @@
 package com.smartomni.auth.service.impl;
 
 import com.smartomni.auth.dto.AuthResponse;
-import com.smartomni.auth.dto.CreateStaffInvitationRequest;
-import com.smartomni.auth.dto.StaffInvitationResponse;
-import com.smartomni.auth.entity.StaffInvitation;
-import com.smartomni.auth.entity.StaffInvitation.InvitationStatus;
+import com.smartomni.auth.dto.CreateManagerInvitationRequest;
+import com.smartomni.auth.dto.ManagerInvitationResponse;
+import com.smartomni.auth.entity.ManagerInvitation;
+import com.smartomni.auth.entity.ManagerInvitation.InvitationStatus;
 import com.smartomni.auth.entity.User;
-import com.smartomni.auth.repository.StaffInvitationRepository;
+import com.smartomni.auth.repository.ManagerInvitationRepository;
 import com.smartomni.auth.repository.TenantLookupRepository;
 import com.smartomni.auth.repository.TenantLookupRepository.TenantLookup;
 import com.smartomni.auth.repository.UserRepository;
-import com.smartomni.auth.service.StaffInvitationService;
+import com.smartomni.auth.service.ManagerInvitationService;
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.common.exception.InvalidTokenException;
 import com.smartomni.common.exception.ResourceNotFoundException;
@@ -37,11 +37,11 @@ import java.util.Map;
 @Slf4j
 @Service
 @RequiredArgsConstructor
-public class StaffInvitationServiceImpl implements StaffInvitationService {
+public class ManagerInvitationServiceImpl implements ManagerInvitationService {
 
     private static final long INVITATION_TTL_DAYS = 7;
 
-    private final StaffInvitationRepository staffInvitationRepository;
+    private final ManagerInvitationRepository managerInvitationRepository;
     private final UserRepository userRepository;
     private final TenantLookupRepository tenantLookupRepository;
     private final JwtTokenProvider jwtTokenProvider;
@@ -56,7 +56,7 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
 
     @Override
     @Transactional
-    public StaffInvitationResponse createInvitation(Long inviterUserId, Long tenantId, CreateStaffInvitationRequest request) {
+    public ManagerInvitationResponse createInvitation(Long inviterUserId, Long tenantId, CreateManagerInvitationRequest request) {
         if (tenantId == null) {
             throw new BusinessException("Không xác định được cửa hàng của quản trị viên", HttpStatus.FORBIDDEN, "TENANT_REQUIRED");
         }
@@ -87,7 +87,7 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
                     "USER_NOT_MANAGER");
         }
 
-        if (staffInvitationRepository.existsByTenantIdAndInvitedEmailIgnoreCaseAndStatus(
+        if (managerInvitationRepository.existsByTenantIdAndInvitedEmailIgnoreCaseAndStatus(
                 tenantId, normalizedEmail, InvitationStatus.PENDING)) {
             throw new BusinessException(
                     "Đã tồn tại lời mời đang chờ xử lý cho email này",
@@ -103,7 +103,7 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
             throw new BusinessException("Cửa hàng hiện đang bị khóa", HttpStatus.FORBIDDEN, "TENANT_LOCKED");
         }
 
-        StaffInvitation invitation = StaffInvitation.builder()
+        ManagerInvitation invitation = ManagerInvitation.builder()
                 .invitedEmail(normalizedEmail)
                 .invitedUserId(targetUser.getId())
                 .role(targetRole)
@@ -113,14 +113,14 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
                 .build();
         invitation.setTenantId(tenantId);
 
-        StaffInvitation saved = staffInvitationRepository.save(invitation);
-        log.info("Created staff invitation {} for email {} in tenant {}", saved.getId(), normalizedEmail, tenantId);
+        ManagerInvitation saved = managerInvitationRepository.save(invitation);
+        log.info("Created manager invitation {} for email {} in tenant {}", saved.getId(), normalizedEmail, tenantId);
         return toResponse(saved, tenant);
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<StaffInvitationResponse> listTenantInvitations(Long tenantId) {
+    public List<ManagerInvitationResponse> listTenantInvitations(Long tenantId) {
         if (tenantId == null) {
             throw new BusinessException("Không xác định được cửa hàng của quản trị viên", HttpStatus.FORBIDDEN, "TENANT_REQUIRED");
         }
@@ -128,7 +128,7 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
         setRlsContext("app.user_role", "super_admin");
         TenantLookup tenant = tenantLookupRepository.findById(tenantId).orElse(null);
 
-        return staffInvitationRepository.findByTenantIdOrderByCreatedAtDesc(tenantId)
+        return managerInvitationRepository.findByTenantIdOrderByCreatedAtDesc(tenantId)
                 .stream()
                 .map(inv -> toResponse(inv, tenant))
                 .toList();
@@ -142,7 +142,7 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
         }
         setRlsContext("app.tenant_id", tenantId.toString());
 
-        StaffInvitation invitation = staffInvitationRepository.findByIdAndTenantId(invitationId, tenantId)
+        ManagerInvitation invitation = managerInvitationRepository.findByIdAndTenantId(invitationId, tenantId)
                 .orElseThrow(() -> new BusinessException("Không tìm thấy lời mời", HttpStatus.NOT_FOUND, "INVITATION_NOT_FOUND"));
 
         if (invitation.getStatus() != InvitationStatus.PENDING) {
@@ -151,12 +151,12 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
 
         invitation.setStatus(InvitationStatus.CANCELLED);
         invitation.setRespondedAt(Instant.now());
-        staffInvitationRepository.save(invitation);
+        managerInvitationRepository.save(invitation);
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<StaffInvitationResponse> listMyInvitations(Long userId) {
+    public List<ManagerInvitationResponse> listMyInvitations(Long userId) {
         setRlsContext("app.auth_user_id", userId.toString());
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy người dùng"));
@@ -164,7 +164,7 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
         setRlsContext("app.auth_email", user.getEmail());
         setRlsContext("app.user_role", "super_admin");
 
-        List<StaffInvitation> invitations = staffInvitationRepository.findForInvitee(userId, user.getEmail());
+        List<ManagerInvitation> invitations = managerInvitationRepository.findForInvitee(userId, user.getEmail());
         Map<Long, TenantLookup> tenantCache = new HashMap<>();
         return invitations.stream()
                 .map(inv -> {
@@ -191,7 +191,7 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
 
         setRlsContext("app.auth_email", user.getEmail());
 
-        StaffInvitation invitation = staffInvitationRepository.findByIdForInvitee(invitationId, userId, user.getEmail())
+        ManagerInvitation invitation = managerInvitationRepository.findByIdForInvitee(invitationId, userId, user.getEmail())
                 .orElseThrow(() -> new BusinessException("Không tìm thấy lời mời", HttpStatus.NOT_FOUND, "INVITATION_NOT_FOUND"));
 
         if (invitation.getStatus() != InvitationStatus.PENDING) {
@@ -201,7 +201,7 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
         Instant now = Instant.now();
         if (invitation.getExpiresAt().isBefore(now)) {
             invitation.setStatus(InvitationStatus.EXPIRED);
-            staffInvitationRepository.save(invitation);
+            managerInvitationRepository.save(invitation);
             throw new BusinessException("Lời mời đã hết hạn", HttpStatus.BAD_REQUEST, "INVITATION_EXPIRED");
         }
 
@@ -220,16 +220,16 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
         invitation.setStatus(InvitationStatus.ACCEPTED);
         invitation.setInvitedUserId(savedUser.getId());
         invitation.setRespondedAt(now);
-        staffInvitationRepository.save(invitation);
+        managerInvitationRepository.save(invitation);
 
-        List<StaffInvitation> otherPending = staffInvitationRepository.findOtherPendingForInvitee(
+        List<ManagerInvitation> otherPending = managerInvitationRepository.findOtherPendingForInvitee(
                 invitationId, savedUser.getId(), savedUser.getEmail(), InvitationStatus.PENDING);
         if (!otherPending.isEmpty()) {
-            for (StaffInvitation other : otherPending) {
+            for (ManagerInvitation other : otherPending) {
                 other.setStatus(InvitationStatus.CANCELLED);
                 other.setRespondedAt(now);
             }
-            staffInvitationRepository.saveAll(otherPending);
+            managerInvitationRepository.saveAll(otherPending);
         }
 
         if (!UserAccessState.publishActive(stringRedisTemplate, savedUser.getId(), savedUser.getTokenVersion())) {
@@ -268,14 +268,14 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
 
     @Override
     @Transactional
-    public StaffInvitationResponse declineInvitation(Long userId, Long invitationId) {
+    public ManagerInvitationResponse declineInvitation(Long userId, Long invitationId) {
         setRlsContext("app.auth_user_id", userId.toString());
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy người dùng"));
 
         setRlsContext("app.auth_email", user.getEmail());
 
-        StaffInvitation invitation = staffInvitationRepository.findByIdForInvitee(invitationId, userId, user.getEmail())
+        ManagerInvitation invitation = managerInvitationRepository.findByIdForInvitee(invitationId, userId, user.getEmail())
                 .orElseThrow(() -> new BusinessException("Không tìm thấy lời mời", HttpStatus.NOT_FOUND, "INVITATION_NOT_FOUND"));
 
         if (invitation.getStatus() != InvitationStatus.PENDING) {
@@ -285,7 +285,7 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
         invitation.setStatus(InvitationStatus.DECLINED);
         invitation.setInvitedUserId(userId);
         invitation.setRespondedAt(Instant.now());
-        StaffInvitation saved = staffInvitationRepository.save(invitation);
+        ManagerInvitation saved = managerInvitationRepository.save(invitation);
 
         setRlsContext("app.user_role", "super_admin");
         TenantLookup tenant = tenantLookupRepository.findById(saved.getTenantId()).orElse(null);
@@ -310,8 +310,8 @@ public class StaffInvitationServiceImpl implements StaffInvitationService {
         }
     }
 
-    private StaffInvitationResponse toResponse(StaffInvitation inv, TenantLookup tenant) {
-        return StaffInvitationResponse.builder()
+    private ManagerInvitationResponse toResponse(ManagerInvitation inv, TenantLookup tenant) {
+        return ManagerInvitationResponse.builder()
                 .id(inv.getId())
                 .tenantId(inv.getTenantId())
                 .companyName(tenant != null ? tenant.name() : null)

@@ -162,10 +162,10 @@ public class TenantServiceImpl implements TenantService {
             throw new BusinessException("Role không hợp lệ. Chỉ cho phép MANAGER hoặc TENANT_ADMIN",
                     HttpStatus.BAD_REQUEST, "INVALID_ROLE");
         }
-        boolean isStaff = "MANAGER".equals(roleChoice);
+        boolean isManager = "MANAGER".equals(roleChoice);
 
-        if (isStaff) {
-            // Luồng Onboarding cho MANAGER: kiểm tra Tenant đã tồn tại và liên kết tài khoản Staff vào Tenant đó ở trạng thái chờ kích hoạt / gán quyền
+        if (isManager) {
+            // Luồng Onboarding cho MANAGER: kiểm tra Tenant đã tồn tại và liên kết tài khoản Manager vào Tenant đó ở trạng thái chờ kích hoạt / gán quyền
             if (request.getSubdomain() == null || request.getSubdomain().trim().isEmpty()) {
                 throw new BusinessException("Subdomain không được để trống", HttpStatus.BAD_REQUEST, "INVALID_INPUT");
             }
@@ -177,13 +177,13 @@ public class TenantServiceImpl implements TenantService {
                 throw new BusinessException("Tổ chức/Tenant '" + tenant.getName() + "' đã bị khóa", HttpStatus.FORBIDDEN, "TENANT_LOCKED");
             }
 
-            String staffEmail = request.getEmail();
-            if (staffEmail == null || staffEmail.trim().isEmpty()) {
+            String managerEmail = request.getEmail();
+            if (managerEmail == null || managerEmail.trim().isEmpty()) {
                 throw new BusinessException("Email không được để trống", HttpStatus.BAD_REQUEST, "INVALID_INPUT");
             }
-            staffEmail = staffEmail.trim().toLowerCase();
+            managerEmail = managerEmail.trim().toLowerCase();
 
-            if (userRepository.findByEmail(staffEmail).isPresent()) {
+            if (userRepository.findByEmail(managerEmail).isPresent()) {
                 throw new BusinessException("Email đã tồn tại trong hệ thống", HttpStatus.CONFLICT, "EMAIL_ALREADY_EXISTS");
             }
 
@@ -193,10 +193,10 @@ public class TenantServiceImpl implements TenantService {
 
             String fullName = (request.getFullName() != null && !request.getFullName().isBlank())
                     ? request.getFullName()
-                    : "Staff User";
+                    : "Manager User";
 
-            TenantUser staffUser = TenantUser.builder()
-                    .email(staffEmail)
+            TenantUser managerUser = TenantUser.builder()
+                    .email(managerEmail)
                     .passwordHash(passwordEncoder.encode(rawPassword))
                     .fullName(fullName)
                     .phone(request.getPhone())
@@ -204,13 +204,13 @@ public class TenantServiceImpl implements TenantService {
                     .status(TenantUser.UserStatus.DISABLED) // Trạng thái chờ kích hoạt / gán quyền
                     .failedLoginAttempts(0)
                     .build();
-            staffUser.setTenantId(tenant.getId());
-            staffUser = userRepository.save(staffUser);
+            managerUser.setTenantId(tenant.getId());
+            managerUser = userRepository.save(managerUser);
 
             TenantProfileResponse response = buildProfileResponse(tenant);
-            response.setAdminUserId(staffUser.getId());
-            response.setAdminEmail(staffUser.getEmail());
-            response.setAdminFullName(staffUser.getFullName());
+            response.setAdminUserId(managerUser.getId());
+            response.setAdminEmail(managerUser.getEmail());
+            response.setAdminFullName(managerUser.getFullName());
             return response;
         }
 

@@ -68,7 +68,7 @@ public class LoyaltyTierService {
     }
 
     @Transactional
-    public LoyaltyTierSetupDto saveTiers(Long staffUserId, Long tenantId, SaveLoyaltyTiersRequest request) {
+    public LoyaltyTierSetupDto saveTiers(Long managerUserId, Long tenantId, SaveLoyaltyTiersRequest request) {
         requireTenant(tenantId);
         if (request == null || request.getConnectionId() == null) {
             throw new BusinessException("connectionId is required", HttpStatus.BAD_REQUEST, "INVALID_TIER_REQUEST");
@@ -131,7 +131,7 @@ public class LoyaltyTierService {
                     throw invalid("TikTok batch '" + tier.getTiktokBatchTitle() + "' has no free code left for "
                             + tier.getName());
                 }
-                campaignService.createCampaign(staffUserId, tenantId, CreateCampaignRequest.builder()
+                campaignService.createCampaign(managerUserId, tenantId, CreateCampaignRequest.builder()
                         .connectionId(connection.id())
                         .name(tier.getName())
                         .requiredPoints(tier.getRequiredPoints())

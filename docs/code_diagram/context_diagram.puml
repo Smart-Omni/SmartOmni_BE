@@ -6,7 +6,7 @@ rectangle "SmartOmni System" as System
 actor "Customer ( Guest )" as Guest
 actor "E-commerce Marketplace (Shopee / TikTok Shop)" as Marketplace
 actor "Tenant Admin" as TenantAdmin
-actor "Staff" as Staff
+actor "Manager" as Manager
 actor "Super Admin" as SuperAdmin
 actor "SaaS Payment Gateway" as PaymentGateway
 actor "Email Delivery Provider" as EmailProvider
@@ -31,20 +31,20 @@ TenantAdmin --> System : Product inquiry
 TenantAdmin --> System : Subscription change request
 TenantAdmin --> System : Voucher issuance details
 TenantAdmin --> System : Support ticket
-TenantAdmin --> System : Staff accounts and role assignments
+TenantAdmin --> System : Manager accounts and role assignments
 TenantAdmin --> System : Tenant and shop configuration
 System --> TenantAdmin : Voucher issuance and support results
 System --> TenantAdmin : Business reports and AI insights
 System --> TenantAdmin : Tenant, connection and subscription status
-System --> Staff : Forecasts and inventory alerts
-System --> Staff : Order, inventory and waybill information
-System --> Staff : Inbox messages and complaint classification
+System --> Manager : Forecasts and inventory alerts
+System --> Manager : Order, inventory and waybill information
+System --> Manager : Inbox messages and complaint classification
 System --> SuperAdmin : Audit records and security alerts
 System --> SuperAdmin : Tenant and platform status
 System --> EmailProvider : Password reset and notification content
-Staff --> System : Customer-service reply content
-Staff --> System : Order, shipment and return details
-Staff --> System : Product, SKU, price and stock records
+Manager --> System : Customer-service reply content
+Manager --> System : Order, shipment and return details
+Manager --> System : Product, SKU, price and stock records
 SuperAdmin --> System : Support resolution details
 SuperAdmin --> System : Tenant and plan configuration
 PaymentGateway --> System : Payment confirmation

@@ -79,14 +79,14 @@ class OrderControllerSecurityTest {
     }
 
     @Test
-    void staffCanMovePendingOrderToShip() throws Exception {
+    void managerCanMovePendingOrderToShip() throws Exception {
         loginAs("MANAGER");
         mockMvc.perform(patch("/api/v1/orders/1/status").param("status", "TO_SHIP")).andExpect(status().isOk());
         verify(orderService).updateStatus(1L, Order.OrderStatus.TO_SHIP);
     }
 
     @Test
-    void staffCanCreateManualOrder() throws Exception {
+    void managerCanCreateManualOrder() throws Exception {
         loginAs("MANAGER");
         mockMvc.perform(post("/api/v1/orders").contentType(MediaType.APPLICATION_JSON).content(CREATE_BODY))
                 .andExpect(status().isOk());

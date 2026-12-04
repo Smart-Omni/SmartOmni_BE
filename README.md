@@ -11,18 +11,18 @@ README này mô tả **hệ thống theo nghiệp vụ mục tiêu**. Phần [Tr
 | Vai trò | Giao diện | Công việc chính |
 |---|---|---|
 | Customer | Storefront, Customer Portal | Xem sản phẩm, đi tới sàn để mua, hỏi chatbot, đăng ký tài khoản, claim đơn để tích điểm và xem hạng. |
-| Staff | Merchant Portal | Tạo/sửa sản phẩm và SKU, dán URL sản phẩm trên sàn, xử lý luồng đơn, điều chỉnh tồn, in PDF vận đơn, nhận cảnh báo AI và trả lời hội thoại sàn. |
-| Tenant Admin | Merchant Portal | Tự đăng ký để tạo tenant, kết nối shop, quản lý Staff, xem báo cáo, quản lý gói SaaS và quyết định phát voucher cho khách. |
+| Manager | Merchant Portal | Tạo/sửa sản phẩm và SKU, dán URL sản phẩm trên sàn, xử lý luồng đơn, điều chỉnh tồn, in PDF vận đơn, nhận cảnh báo AI và trả lời hội thoại sàn. |
+| Tenant Admin | Merchant Portal | Tự đăng ký để tạo tenant, kết nối shop, quản lý Manager, xem báo cáo, quản lý gói SaaS và quyết định phát voucher cho khách. |
 | Super Admin | Super Admin Console | Quản trị tenant và gói dịch vụ, xử lý hỗ trợ, khóa/mở tenant vi phạm và giám sát hệ thống. |
 
-Tenant Admin tạo tenant ngay khi đăng ký. Tài khoản Super Admin đầu tiên được thêm trực tiếp vào cơ sở dữ liệu khi khởi tạo hệ thống. Tài liệu cũ có thể dùng tên “Manager”; trong mô hình hiện tại, vai trò vận hành là **Staff**.
+Tenant Admin tạo tenant ngay khi đăng ký. Tài khoản Super Admin đầu tiên được thêm trực tiếp vào cơ sở dữ liệu khi khởi tạo hệ thống. Vai trò vận hành là **Manager** (trước đây gọi là Staff, đổi tên ở Flyway V29).
 
 ## Các chức năng của hệ thống
 
 ### Quản lý tenant và gói dịch vụ
 
 - Mỗi tenant có dữ liệu, shop liên kết, nhân sự, cấu hình và giới hạn sử dụng riêng.
-- Tenant Admin quản lý hồ sơ cửa hàng, tài khoản Staff, kết nối sàn, gói SaaS và các tính năng được bật theo gói.
+- Tenant Admin quản lý hồ sơ cửa hàng, tài khoản Manager, kết nối sàn, gói SaaS và các tính năng được bật theo gói.
 - Super Admin quản lý tenant, gói dịch vụ, yêu cầu hỗ trợ, trạng thái khóa/mở và nhật ký bảo mật.
 - Thanh toán, nâng/hạ cấp và gia hạn trong SmartOmni áp dụng cho **gói SaaS**, không xử lý tiền mua hàng trên sàn.
 
@@ -35,13 +35,13 @@ Tenant Admin tạo tenant ngay khi đăng ký. Tài khoản Super Admin đầu t
 ### Đơn hàng và hoàn trả
 
 - Đơn phát sinh trên sàn được đưa về SmartOmni bằng **webhook**; **polling** định kỳ bù các sự kiện bị bỏ lỡ. Đơn được đối chiếu theo tenant, sàn và mã đơn để tránh ghi trùng.
-- Staff theo dõi, xử lý nghiệp vụ đơn trong Merchant Portal, in vận đơn PDF và xem các trường hợp hủy, hoàn, trả hoặc tranh chấp.
-- Trạng thái hoàn tất và trả hàng lấy từ sàn. Staff và Tenant Admin không tự đánh dấu đơn đã hoàn tất hoặc đã trả hàng.
+- Manager theo dõi, xử lý nghiệp vụ đơn trong Merchant Portal, in vận đơn PDF và xem các trường hợp hủy, hoàn, trả hoặc tranh chấp.
+- Trạng thái hoàn tất và trả hàng lấy từ sàn. Manager và Tenant Admin không tự đánh dấu đơn đã hoàn tất hoặc đã trả hàng.
 - Nếu bước trừ tồn kho thất bại, việc xử lý đơn bị từ chối để retry và điều tra khi lỗi kéo dài.
 
 ### Tồn kho và đồng bộ ngược lên sàn
 
-- Tồn kho được quản lý theo SKU trong từng tenant; Staff có thể điều chỉnh theo quyền được cấp.
+- Tồn kho được quản lý theo SKU trong từng tenant; Manager có thể điều chỉnh theo quyền được cấp.
 - Khi đơn hợp lệ làm thay đổi tồn, hệ thống ghi sự kiện outbox cùng giao dịch và đồng bộ số lượng mới lên shop liên kết.
 - Các lần đồng bộ lỗi được theo dõi để retry và cảnh báo, tránh bỏ sót thay đổi tồn.
 
@@ -53,7 +53,7 @@ Tenant Admin tạo tenant ngay khi đăng ký. Tài khoản Super Admin đầu t
 
 ### Hội thoại và chăm sóc khách hàng
 
-- Hộp thư chung tập hợp hội thoại **khách ↔ shop** từ Shopee và TikTok Shop để Staff đọc và trả lời trong Merchant Portal, khi shop/app được cấp quyền API tương ứng.
+- Hộp thư chung tập hợp hội thoại **khách ↔ shop** từ Shopee và TikTok Shop để Manager đọc và trả lời trong Merchant Portal, khi shop/app được cấp quyền API tương ứng.
 - Hội thoại được tách theo sàn, shop và khách; các thao tác trả lời cần có audit. Webhook nhận cập nhật và polling bù dữ liệu thiếu.
 - AI ở hộp thư chỉ phân loại tin thường hoặc khiếu nại để hỗ trợ chuyển xử lý. AI không tự soạn hoặc tự gửi câu trả lời.
 
@@ -68,7 +68,7 @@ Tenant Admin tạo tenant ngay khi đăng ký. Tài khoản Super Admin đầu t
 ```mermaid
 flowchart LR
     C[Customer] --> SF[Storefront / Customer Portal]
-    M[Staff / Tenant Admin] --> MP[Merchant Portal]
+    M[Manager / Tenant Admin] --> MP[Merchant Portal]
     SA[Super Admin] --> AC[Super Admin Console]
     SF --> N[Nginx Gateway]
     MP --> N

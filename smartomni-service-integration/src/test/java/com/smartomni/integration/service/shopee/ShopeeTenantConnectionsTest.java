@@ -27,7 +27,7 @@ class ShopeeTenantConnectionsTest {
     }
 
     @Test
-    void staffTenantAdminAndAdminCanResolveConnectedShop() {
+    void managerTenantAdminAndAdminCanResolveConnectedShop() {
         MarketplaceConnection connection = new MarketplaceConnection();
         connection.setTenantId(42L);
         connection.setPlatform(MarketplaceConnection.Platform.SHOPEE);

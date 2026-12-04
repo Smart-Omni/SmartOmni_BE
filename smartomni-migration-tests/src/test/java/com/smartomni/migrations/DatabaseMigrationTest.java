@@ -567,16 +567,16 @@ class DatabaseMigrationTest {
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(usersBefore, count(admin, "SELECT count(*) FROM users"));
             assertEquals(historyBefore, count(admin, "SELECT count(*) FROM order_status_history"));
-            assertEquals(invitationsBefore, count(admin, "SELECT count(*) FROM staff_invitations"));
+            assertEquals(invitationsBefore, count(admin, "SELECT count(*) FROM manager_invitations"));
             assertEquals(MigrationCatalog.count(), count(admin, "SELECT count(*) FROM flyway_schema_history WHERE success"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@a.test'"));
             assertEquals("manager", string(admin, "SELECT role::text FROM users WHERE email='manager@b.test'"));
             assertEquals(3, count(admin, "SELECT count(*) FROM users WHERE role='manager'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM users WHERE role='admin'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM users WHERE role='tenant_admin'"));
-            assertEquals(3, count(admin, "SELECT count(*) FROM staff_invitations WHERE role='MANAGER'"));
-            assertEquals(1, count(admin, "SELECT count(*) FROM staff_invitations WHERE invited_email='m1@a.test' AND status='PENDING'"));
-            assertEquals(1, count(admin, "SELECT count(*) FROM staff_invitations WHERE invited_email='m2@a.test' AND status='ACCEPTED'"));
+            assertEquals(3, count(admin, "SELECT count(*) FROM manager_invitations WHERE role='MANAGER'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM manager_invitations WHERE invited_email='m1@a.test' AND status='PENDING'"));
+            assertEquals(1, count(admin, "SELECT count(*) FROM manager_invitations WHERE invited_email='m2@a.test' AND status='ACCEPTED'"));
             assertEquals(2, count(admin, "SELECT count(*) FROM order_status_history WHERE source='staff'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM order_status_history WHERE source='marketplace_webhook'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM order_status_history WHERE source='system'"));
@@ -592,7 +592,7 @@ class DatabaseMigrationTest {
             assertThrows(Exception.class, () -> execute(admin,
                     "INSERT INTO users(tenant_id,email,password_hash,role) VALUES (1,'x@a.test','h','staff')"));
             assertThrows(Exception.class, () -> execute(admin,
-                    "INSERT INTO staff_invitations(tenant_id,invited_email,role,invited_by,expires_at) "
+                    "INSERT INTO manager_invitations(tenant_id,invited_email,role,invited_by,expires_at) "
                             + "VALUES (1,'x@a.test','STAFF',2,now()+interval '1 day')"));
             assertEquals(62, count(admin, "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace "
                     + "AND relkind='r' AND relrowsecurity AND relforcerowsecurity"));
@@ -821,7 +821,7 @@ class DatabaseMigrationTest {
     }
 
     @Test
-    void staffInvitationFlowEnforcesRlsAndIssuesTenantBoundToken() throws Exception {
+    void managerInvitationFlowEnforcesRlsAndIssuesTenantBoundToken() throws Exception {
         String url = newDatabase();
         try (var context = boot(url)) {
             long tenantId;
@@ -836,13 +836,13 @@ class DatabaseMigrationTest {
             }
 
             AuthService authService = context.getBean(AuthService.class);
-            var staffInvitationService = context.getBean(com.smartomni.auth.service.StaffInvitationService.class);
+            var managerInvitationService = context.getBean(com.smartomni.auth.service.ManagerInvitationService.class);
             JwtTokenProvider jwt = context.getBean(JwtTokenProvider.class);
 
             var registerReq = com.smartomni.auth.dto.RegisterRequest.builder()
-                    .email("newstaff@smartomni.vn")
+                    .email("newmanager@smartomni.vn")
                     .password("Password123@")
-                    .fullName("New Staff")
+                    .fullName("New Manager")
                     .role("MANAGER")
                     .build();
             AuthResponse regRes = authService.register(registerReq);
@@ -850,24 +850,24 @@ class DatabaseMigrationTest {
             assertNull(regRes.getUserInfo().getTenantId());
 
             var loginRes = authService.login(com.smartomni.auth.dto.LoginRequest.builder()
-                    .email("newstaff@smartomni.vn")
+                    .email("newmanager@smartomni.vn")
                     .password("Password123@")
                     .build());
             assertEquals("MANAGER", loginRes.getUserInfo().getRole());
             assertNull(loginRes.getUserInfo().getTenantId());
             assertNull(jwt.getTenantId(loginRes.getAccessToken()));
 
-            var invitation = staffInvitationService.createInvitation(
+            var invitation = managerInvitationService.createInvitation(
                     adminId,
                     tenantId,
-                    new com.smartomni.auth.dto.CreateStaffInvitationRequest("newstaff@smartomni.vn", "MANAGER"));
+                    new com.smartomni.auth.dto.CreateManagerInvitationRequest("newmanager@smartomni.vn", "MANAGER"));
             assertEquals("PENDING", invitation.getStatus());
             assertEquals("invite-shop", invitation.getSubdomain());
 
-            var myInvitations = staffInvitationService.listMyInvitations(regRes.getUserInfo().getId());
+            var myInvitations = managerInvitationService.listMyInvitations(regRes.getUserInfo().getId());
             assertEquals(1, myInvitations.size());
 
-            AuthResponse accepted = staffInvitationService.acceptInvitation(
+            AuthResponse accepted = managerInvitationService.acceptInvitation(
                     regRes.getUserInfo().getId(),
                     invitation.getId());
             assertEquals(tenantId, accepted.getUserInfo().getTenantId());
@@ -925,7 +925,7 @@ class DatabaseMigrationTest {
             execute(admin, "INSERT INTO loyalty_claims(tenant_id,order_id,customer_id,points_awarded) VALUES (1,1,1,300)");
         }
 
-        assertEquals(1, flyway(url).migrate().migrationsExecuted);
+        assertEquals(MigrationCatalog.countAfter("36"), flyway(url).migrate().migrationsExecuted);
 
         try (Connection admin = connect(url, "postgres")) {
             assertEquals(0, count(admin, "SELECT count(*) FROM users WHERE role='customer' AND tenant_id IS NOT NULL"));
@@ -938,7 +938,7 @@ class DatabaseMigrationTest {
 
         try (Connection app = connect(url, "smartomni_app")) {
             app.setAutoCommit(false);
-            // Shop B sees its own staff and member customers, never shop A's customer before they join.
+            // Shop B sees its own managers and member customers, never shop A's customer before they join.
             RlsSession.set(app, "app.tenant_id", "2");
             RlsSession.set(app, "app.user_role", "customer");
             assertEquals(0, count(app, "SELECT count(*) FROM users WHERE id=1"));

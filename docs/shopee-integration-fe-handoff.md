@@ -174,7 +174,7 @@ Content-Type: application/json
 ##### 1. Trigger Product Import
 ```http
 POST /api/marketplace-connections/shopee/products/import
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 ```
 - **Response `200 OK`**:
 ```json
@@ -209,14 +209,14 @@ Authorization: Bearer <TenantStaffOrAdminJWT>
 ##### 2. List Recent Import Runs
 ```http
 GET /api/marketplace-connections/shopee/products/import-runs?limit=10
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 ```
 - **Response `200 OK`**: Returns array of `ImportReport` objects ordered by `startedAt DESC`.
 
 ##### 3. Sync Warehouses
 ```http
 POST /api/marketplace-connections/shopee/warehouses/sync
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 ```
 - **Response `200 OK`**:
 ```json
@@ -230,7 +230,7 @@ Authorization: Bearer <TenantStaffOrAdminJWT>
 ##### 4. Trigger Price Sync & Anomaly Check
 ```http
 POST /api/marketplace-connections/shopee/prices/sync
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 ```
 - **Response `200 OK`**:
 ```json
@@ -346,7 +346,7 @@ Content-Type: application/json
 ##### 1. List Orders
 ```http
 GET /api/v1/orders?platform=SHOPEE&status=to_ship&page=0&size=20
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 ```
 - **Response `200 OK`**:
 ```json
@@ -426,7 +426,7 @@ Authorization: Bearer <TenantStaffOrAdminJWT>
 ##### 1. Get Shipping Parameters
 ```http
 GET /api/marketplace-connections/shopee/orders/{orderSn}/shipping-parameter
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 ```
 *(Also proxied via canonical orders endpoint: `GET /api/v1/orders/{orderId}/shipping-parameter`)*
 
@@ -447,7 +447,7 @@ Authorization: Bearer <TenantStaffOrAdminJWT>
 ##### 2. Confirm Ship Order
 ```http
 POST /api/marketplace-connections/shopee/orders/{orderSn}/ship
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 Content-Type: application/json
 
 {
@@ -476,7 +476,7 @@ Content-Type: application/json
 ##### 3. Download Airway Bill (AWB) Thermal PDF
 ```http
 GET /api/marketplace-connections/shopee/orders/{orderSn}/shipping-document
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 ```
 *(Also proxied via canonical orders endpoint: `GET /api/v1/orders/{orderId}/shipping-document`)*
 
@@ -516,7 +516,7 @@ Authorization: Bearer <TenantStaffOrAdminJWT>
 ##### 1. Get Order Escrow Breakdown
 ```http
 GET /api/marketplace-connections/shopee/orders/{orderSn}/escrow
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 ```
 *(Also available via: `GET /api/v1/orders/{orderId}/escrow`)*
 
@@ -542,7 +542,7 @@ Authorization: Bearer <TenantStaffOrAdminJWT>
 ##### 2. Dispute Return Request
 ```http
 POST /api/marketplace-connections/shopee/returns/{returnSn}/dispute
-Authorization: Bearer <TenantStaffOrAdminJWT>
+Authorization: Bearer <TenantManagerOrAdminJWT>
 Content-Type: application/json
 
 {

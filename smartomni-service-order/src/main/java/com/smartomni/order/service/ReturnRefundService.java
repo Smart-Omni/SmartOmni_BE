@@ -28,7 +28,7 @@ import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * Service managing Returns & Refunds lifecycle, staff inspection, and safe restock state machine (UC-13, FR-030, WF-05, DS-09).
+ * Service managing Returns & Refunds lifecycle, manager inspection, and safe restock state machine (UC-13, FR-030, WF-05, DS-09).
  */
 @Slf4j
 @Service
@@ -90,7 +90,7 @@ public class ReturnRefundService {
 
         if (order.getPlatform() == Order.Platform.TIKTOK_SHOP) {
             // Simulator requirements 07b.3/07b.4: the marketplace owns the return state, and restock happens once per
-            // order line when TikTok reports SUCCESS/COMPLETE. Staff inspection is recorded only: it never marks the
+            // order line when TikTok reports SUCCESS/COMPLETE. Manager inspection is recorded only: it never marks the
             // order returned/on hold and never restocks, which would contradict or double the marketplace outcome.
             refund.setInspectionResult(switch (request.getResult()) {
                 case MATCHED -> ReturnRefund.InspectionResultType.MATCHED;

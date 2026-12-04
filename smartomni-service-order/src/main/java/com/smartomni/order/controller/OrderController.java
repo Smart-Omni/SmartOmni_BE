@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.security.access.prepost.PreAuthorize;
 
 /**
- * UC-10: Theo doi & xu ly don hang (Staff)
+ * UC-10: Theo doi & xu ly don hang (Manager)
  * UC-06: Tra cuu don hang cheo nen tang (Khach hang - endpoint /track khong yeu cau dang nhap)
  */
 @RestController

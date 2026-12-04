@@ -17,7 +17,7 @@ import lombok.Setter;
 import java.time.Instant;
 
 /**
- * Entity lưu trữ lời mời nhân viên gia nhập cửa hàng (bảng staff_invitations).
+ * Entity lưu trữ lời mời nhân viên gia nhập cửa hàng (bảng manager_invitations).
  */
 @Getter
 @Setter
@@ -25,8 +25,8 @@ import java.time.Instant;
 @AllArgsConstructor
 @Builder
 @Entity
-@Table(name = "staff_invitations")
-public class StaffInvitation extends BaseTenantEntity {
+@Table(name = "manager_invitations")
+public class ManagerInvitation extends BaseTenantEntity {
 
     @Column(name = "invited_email", nullable = false, length = 255)
     private String invitedEmail;

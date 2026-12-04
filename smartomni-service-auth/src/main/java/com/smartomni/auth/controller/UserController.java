@@ -83,7 +83,7 @@ public class UserController {
         return null;
     }
 
-    @PreAuthorize("hasAnyRole('SUPER_ADMIN','ADMIN','TENANT_ADMIN')")
+    @PreAuthorize("hasAnyRole('ADMIN','TENANT_ADMIN')")
     @PostMapping
     public ApiResponse<UserProfileResponse> createUser(@Valid @RequestBody CreateUserRequest request) {
         Long callerId = resolveCurrentUserId();

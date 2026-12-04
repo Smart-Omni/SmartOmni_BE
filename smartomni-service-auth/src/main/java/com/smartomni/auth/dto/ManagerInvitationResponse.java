@@ -11,7 +11,7 @@ import java.time.Instant;
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
-public class StaffInvitationResponse {
+public class ManagerInvitationResponse {
 
     private Long id;
     private Long tenantId;
