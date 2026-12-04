@@ -99,4 +99,29 @@ class GeminiLlmClientTest {
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, ex.getHttpStatus());
         assertEquals("AI_LLM_RATE_LIMITED", ex.getErrorCode());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void generationOptionsOverrideConfigAndEnableJsonMode() {
+        GeminiProperties props = new GeminiProperties();
+        props.setTemperature(0.25);
+        props.setMaxOutputTokens(3072);
+        GeminiLlmClient client = new GeminiLlmClient(props, WebClient.builder().build());
+
+        java.util.Map<String, Object> schema = java.util.Map.of("type", "OBJECT");
+        java.util.Map<String, Object> withOptions = client.buildRequestBody("sys", List.of(), "q",
+                new GeminiLlmClient.GenerationOptions(0.2, 512, "application/json", schema));
+        java.util.Map<String, Object> config = (java.util.Map<String, Object>) withOptions.get("generationConfig");
+        assertEquals(0.2, config.get("temperature"));
+        assertEquals(512, config.get("maxOutputTokens"));
+        assertEquals("application/json", config.get("responseMimeType"));
+        assertEquals(schema, config.get("responseSchema"));
+
+        java.util.Map<String, Object> defaults = (java.util.Map<String, Object>) client
+                .buildRequestBody("sys", List.of(), "q", null).get("generationConfig");
+        assertEquals(0.25, defaults.get("temperature"));
+        assertEquals(3072, defaults.get("maxOutputTokens"));
+        assertFalse(defaults.containsKey("responseMimeType"));
+        assertFalse(defaults.containsKey("responseSchema"));
+    }
 }

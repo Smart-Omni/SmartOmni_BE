@@ -34,6 +34,9 @@ public class ServiceSecurityAutoConfiguration {
     /** Public storefront catalog (catalog service). Read-only; the tenant comes from the path, never from a JWT. */
     public static final String PUBLIC_STOREFRONT_PRODUCTS_PATH = "/api/v1/products/public/**";
 
+    /** Public storefront chatbot (ai service). Anonymous; the store comes from the path and calls are rate limited. */
+    public static final String PUBLIC_STOREFRONT_CHAT_PATH = "/api/v1/ai/public/storefront/**";
+
     @Bean
     @ConditionalOnMissingBean(TokenBlacklistValidator.class)
     public TokenBlacklistValidator tokenBlacklistValidator(ObjectProvider<StringRedisTemplate> stringRedisTemplateProvider) {
@@ -74,6 +77,8 @@ public class ServiceSecurityAutoConfiguration {
                         .requestMatchers(HttpMethod.POST, TIKTOK_WEBHOOK_PATH).permitAll()
                         // Shoppers browse a store's catalog without an account.
                         .requestMatchers(HttpMethod.GET, PUBLIC_STOREFRONT_PRODUCTS_PATH).permitAll()
+                        // Shoppers ask the store's chatbot without an account.
+                        .requestMatchers(HttpMethod.POST, PUBLIC_STOREFRONT_CHAT_PATH).permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html").permitAll()
                         .anyRequest().authenticated())
                 .build();
