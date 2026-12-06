@@ -28,7 +28,9 @@ import java.time.Instant;
 @Builder
 @Entity
 @Table(name = "users")
-@AttributeOverride(name = "tenantId", column = @Column(name = "tenant_id", nullable = true, updatable = false))
+// tenant_id must stay updatable: a MANAGER joins a store after sign-up by accepting an invitation,
+// which assigns tenant_id on an existing row. updatable=false made Hibernate silently drop it from the UPDATE.
+@AttributeOverride(name = "tenantId", column = @Column(name = "tenant_id", nullable = true, updatable = true))
 public class User extends BaseTenantEntity {
 
     @Column(nullable = false, unique = true)
