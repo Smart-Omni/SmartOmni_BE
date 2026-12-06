@@ -131,6 +131,15 @@ public class ShopeeConnectionStore {
         return connections.countByTenantIdAndStatusNot(tenantId, ConnectionStatus.DISCONNECTED);
     }
 
+    /**
+     * Active connections on other platforms. Reconnecting Shopee does not consume an additional
+     * plan slot on top of Shopee's own existing connection.
+     */
+    @Transactional(readOnly = true)
+    public long countActiveConnectionsExcluding(Long tenantId, MarketplaceConnection.Platform excluded) {
+        return connections.countByTenantIdAndStatusNotAndPlatformNot(tenantId, ConnectionStatus.DISCONNECTED, excluded);
+    }
+
     @Transactional(readOnly = true)
     public Optional<TokenSnapshot> loadTokens(Long tenantId, Long connectionId) {
         return connections.findById(connectionId)
