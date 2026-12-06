@@ -114,7 +114,7 @@ public class ShopeeConnectionService {
             throw new BusinessException("Shopee authorization is not configured",
                     HttpStatus.SERVICE_UNAVAILABLE, "SHOPEE_NOT_CONFIGURED");
         }
-        quotaValidator.assertCanConnect(actor.tenantId(), store.countActiveConnections(actor.tenantId()));
+        quotaValidator.assertCanConnect(actor.tenantId(), otherActiveConnections(actor.tenantId()));
 
         String effectiveRedirectUri = resolveAndValidateRedirectUri(customRedirectUri);
 
@@ -186,7 +186,7 @@ public class ShopeeConnectionService {
 
         MarketplaceConnection saved;
         try {
-            quotaValidator.assertCanConnect(actor.tenantId(), store.countActiveConnections(actor.tenantId()));
+            quotaValidator.assertCanConnect(actor.tenantId(), otherActiveConnections(actor.tenantId()));
             saved = store.link(actor.tenantId(), consumed.connectionId(), link);
         } catch (DataIntegrityViolationException e) {
             throw error(HttpStatus.CONFLICT, "SHOPEE_SHOP_ALREADY_LINKED", "This Shopee shop is already linked to a SmartOmni tenant");
@@ -336,6 +336,10 @@ public class ShopeeConnectionService {
             throw error(HttpStatus.FORBIDDEN, "TENANT_ADMIN_REQUIRED", "Only a Tenant Admin can manage the Shopee connection");
         }
         return actor;
+    }
+
+    private long otherActiveConnections(Long tenantId) {
+        return store.countActiveConnectionsExcluding(tenantId, MarketplaceConnection.Platform.SHOPEE);
     }
 
     private static BusinessException error(HttpStatus status, String code, String message) {

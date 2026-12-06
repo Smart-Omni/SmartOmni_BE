@@ -8,11 +8,28 @@
 #   docker compose -f docker-compose.yml -f docker-compose.prebuilt.yml -f docker-compose.prod.yml up -d --build
 # =====================================================================
 
-x-prod-jvm: &prod-jvm
+x-prod-common-env: &prod-common-env
+  SERVER_FORWARD_HEADERS_STRATEGY: framework
+  SPRING_JPA_SHOW_SQL: ${SPRING_JPA_SHOW_SQL:-false}
+  LOGGING_LEVEL_COM_SMARTOMNI: ${LOGGING_LEVEL_COM_SMARTOMNI:-INFO}
+
+x-prod-jvm-heavy: &prod-jvm-heavy
   restart: unless-stopped
   environment:
-    JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:--Xms64m -Xmx384m -XX:MaxMetaspaceSize=128m}
-    SERVER_FORWARD_HEADERS_STRATEGY: framework
+    <<: *prod-common-env
+    JAVA_TOOL_OPTIONS: ${HEAVY_JAVA_TOOL_OPTIONS:--Xms64m -Xmx384m -XX:MaxMetaspaceSize=256m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError}
+
+x-prod-jvm-medium: &prod-jvm-medium
+  restart: unless-stopped
+  environment:
+    <<: *prod-common-env
+    JAVA_TOOL_OPTIONS: ${MEDIUM_JAVA_TOOL_OPTIONS:--Xms64m -Xmx320m -XX:MaxMetaspaceSize=192m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError}
+
+x-prod-jvm-light: &prod-jvm-light
+  restart: unless-stopped
+  environment:
+    <<: *prod-common-env
+    JAVA_TOOL_OPTIONS: ${LIGHT_JAVA_TOOL_OPTIONS:--Xms32m -Xmx256m -XX:MaxMetaspaceSize=192m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError}
 
 services:
   # Lock down infrastructure ports: accessible only inside smartomni-net
@@ -33,25 +50,26 @@ services:
   jobs-service:
     restart: unless-stopped
     environment:
-      JAVA_TOOL_OPTIONS: ${JOBS_JAVA_TOOL_OPTIONS:--Xms32m -Xmx192m -XX:MaxMetaspaceSize=96m}
+      LOGGING_LEVEL_COM_SMARTOMNI: ${LOGGING_LEVEL_COM_SMARTOMNI:-INFO}
+      JAVA_TOOL_OPTIONS: ${JOBS_JAVA_TOOL_OPTIONS:--Xms32m -Xmx192m -XX:MaxMetaspaceSize=128m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError}
 
   auth-service:
-    <<: *prod-jvm
+    <<: *prod-jvm-light
 
   tenant-service:
-    <<: *prod-jvm
+    <<: *prod-jvm-medium
 
   catalog-service:
-    <<: *prod-jvm
+    <<: *prod-jvm-medium
 
   inventory-service:
-    <<: *prod-jvm
+    <<: *prod-jvm-light
 
   order-service:
-    <<: *prod-jvm
+    <<: *prod-jvm-heavy
 
   integration-service:
-    <<: *prod-jvm
+    <<: *prod-jvm-heavy
 
   ai-service:
-    <<: *prod-jvm
+    <<: *prod-jvm-light

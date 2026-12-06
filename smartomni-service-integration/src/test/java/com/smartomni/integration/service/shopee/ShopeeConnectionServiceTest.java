@@ -285,4 +285,25 @@ class ShopeeConnectionServiceTest {
         assertEquals("CONNECTED", dto.status());
         verify(launcher, times(1)).launchAfterOAuth(1L, 88L, "727720655", "ADMIN");
     }
+
+    @Test
+    void freeTenantCanReconnectShopeeWhenNoOtherMarketplaceIsActive() {
+        TenantContext.setSubscriptionPlan("FREE");
+        when(store.countActiveConnectionsExcluding(1L, MarketplaceConnection.Platform.SHOPEE)).thenReturn(0L);
+        when(store.prepareStart(eq(1L), eq(10L), any(), any())).thenReturn(88L);
+
+        ShopeeAuthorizationStartDto start = service.start();
+
+        assertNotNull(start.authorizationUrl());
+        verify(store, never()).countActiveConnections(any());
+    }
+
+    @Test
+    void freeTenantCannotConnectShopeeWhenAnotherMarketplaceIsActive() {
+        TenantContext.setSubscriptionPlan("FREE");
+        when(store.countActiveConnectionsExcluding(1L, MarketplaceConnection.Platform.SHOPEE)).thenReturn(1L);
+
+        assertThrows(com.smartomni.common.exception.FeatureNotAvailableException.class, () -> service.start());
+        verify(store, never()).prepareStart(any(), any(), any(), any());
+    }
 }
