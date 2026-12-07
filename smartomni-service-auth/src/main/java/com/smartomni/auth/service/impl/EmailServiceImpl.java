@@ -22,6 +22,10 @@ public class EmailServiceImpl implements EmailService {
     @Value("${smartomni.auth.reset-password-url:https://smartomni.vn/reset-password?token=}")
     private String resetPasswordBaseUrl;
 
+    // An empty spring.mail.host still creates a JavaMailSender bean, so check it explicitly.
+    @Value("${spring.mail.host:}")
+    private String mailHost;
+
     @Override
     public void sendPasswordResetEmail(String toEmail, String resetToken) {
         String resetLink = resetPasswordBaseUrl + resetToken;
@@ -38,7 +42,7 @@ public class EmailServiceImpl implements EmailService {
                 resetLink
         );
 
-        JavaMailSender mailSender = mailSenderProvider.getIfAvailable();
+        JavaMailSender mailSender = (mailHost == null || mailHost.isBlank()) ? null : mailSenderProvider.getIfAvailable();
         if (mailSender != null) {
             try {
                 SimpleMailMessage message = new SimpleMailMessage();
@@ -52,7 +56,7 @@ public class EmailServiceImpl implements EmailService {
                 log.error("Failed to send password reset email to {}: {}", toEmail, e.getMessage(), e);
             }
         } else {
-            log.info("JavaMailSender bean is not configured. Simulated sending password reset email to {}: token={}, link={}",
+            log.info("SMTP is not configured (SPRING_MAIL_HOST is empty). Simulated sending password reset email to {}: token={}, link={}",
                     toEmail, resetToken, resetLink);
         }
     }
