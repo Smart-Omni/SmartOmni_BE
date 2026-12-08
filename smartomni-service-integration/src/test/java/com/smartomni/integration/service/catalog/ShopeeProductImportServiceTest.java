@@ -211,7 +211,7 @@ class ShopeeProductImportServiceTest {
     }
 
     @Test
-    void importHandlesUnmatchedSkuWhenSellerSkuMissing() {
+    void importCreatesFallbackSkuWhenSellerSkuMissing() {
         when(store.openRun(eq(88L), anyInt())).thenReturn(Optional.of(103L));
         when(store.skuLimit()).thenReturn(100);
         when(store.countSkus()).thenReturn(0L);
@@ -222,12 +222,82 @@ class ShopeeProductImportServiceTest {
         ShopeeItemDetail item = new ShopeeItemDetail(1002L, "No SKU Mug", null, "Ceramic", "NORMAL",
                 false, "VND", new BigDecimal("50000"), new BigDecimal("50000"), 5, null);
         when(catalog.getItemBaseInfo(eq(88L), eq(List.of(1002L)))).thenReturn(List.of(item));
+        when(store.findLinkByExternalSku(88L, "1002")).thenReturn(Optional.empty());
+        when(store.findSkuByCode("SP-1002")).thenReturn(Optional.empty());
+        when(store.createProduct("No SKU Mug", "Ceramic", false)).thenReturn(502L);
+        when(store.createSku(502L, "SP-1002", "Default", new BigDecimal("50000"))).thenReturn(702L);
 
         ImportReport report = service.importProducts(connection);
 
-        assertEquals("completed_with_errors", report.status());
-        assertEquals(1, report.counters().skusUnmatched());
+        assertEquals("completed", report.status());
+        assertEquals(1, report.counters().productsCreated());
+        assertEquals(1, report.counters().skusCreated());
+        assertEquals(0, report.counters().skusUnmatched());
+        verify(store).createSku(502L, "SP-1002", "Default", new BigDecimal("50000"));
+        verify(store).initInventoryIfAbsent(702L, 5);
+        verify(store).insertLink(702L, 88L, "1002", "1002", null, "VND", "NORMAL",
+                "https://shopiz-kappa.vercel.app/product/1002", new BigDecimal("50000"));
+    }
+
+    @Test
+    void importCreatesDistinctFallbackSkusForMultiModelItemWithoutModelSkus() {
+        when(store.openRun(eq(88L), anyInt())).thenReturn(Optional.of(108L));
+        when(store.skuLimit()).thenReturn(100);
+        when(store.countSkus()).thenReturn(0L);
+
+        when(catalog.getItemList(eq(88L), eq(0), eq(50), any()))
+                .thenReturn(new ItemListResult(List.of(1003L), 1, false, 1));
+
+        ShopeeItemDetail item = new ShopeeItemDetail(1003L, "Multi Model Tee", "  ", null, "NORMAL",
+                true, "VND", BigDecimal.ZERO, BigDecimal.ZERO, null, null);
+        when(catalog.getItemBaseInfo(eq(88L), eq(List.of(1003L)))).thenReturn(List.of(item));
+        when(catalog.getModelList(88L, 1003L)).thenReturn(List.of(
+                new ShopeeModelDetail(9101L, "Red", "", "VND", new BigDecimal("120000"), new BigDecimal("120000"), 8),
+                new ShopeeModelDetail(9102L, "Blue", null, "VND", new BigDecimal("120000"), new BigDecimal("120000"), 12)
+        ));
+        when(store.findLinkByExternalSku(eq(88L), anyString())).thenReturn(Optional.empty());
+        when(store.findSkuByCode(anyString())).thenReturn(Optional.empty());
+        when(store.createProduct("Multi Model Tee", null, false)).thenReturn(503L);
+        when(store.createSku(503L, "SP-9101", "Red", new BigDecimal("120000"))).thenReturn(703L);
+        when(store.createSku(503L, "SP-9102", "Blue", new BigDecimal("120000"))).thenReturn(704L);
+
+        ImportReport report = service.importProducts(connection);
+
+        assertEquals("completed", report.status());
+        assertEquals(1, report.counters().productsCreated());
+        assertEquals(2, report.counters().skusCreated());
+        assertEquals(0, report.counters().skusConflicted());
+        assertEquals(0, report.counters().skusUnmatched());
+        verify(store, times(1)).createProduct("Multi Model Tee", null, false);
+        verify(store).initInventoryIfAbsent(703L, 8);
+        verify(store).initInventoryIfAbsent(704L, 12);
+    }
+
+    @Test
+    void importLinksExistingFallbackSkuWhenSellerSkuMissing() {
+        when(store.openRun(eq(88L), anyInt())).thenReturn(Optional.of(109L));
+        when(store.skuLimit()).thenReturn(100);
+        when(store.countSkus()).thenReturn(1L);
+
+        when(catalog.getItemList(eq(88L), eq(0), eq(50), any()))
+                .thenReturn(new ItemListResult(List.of(1004L), 1, false, 1));
+
+        ShopeeItemDetail item = new ShopeeItemDetail(1004L, "Existing Fallback Cap", "", null, "NORMAL",
+                false, "VND", new BigDecimal("99000"), new BigDecimal("99000"), 3, null);
+        when(catalog.getItemBaseInfo(eq(88L), eq(List.of(1004L)))).thenReturn(List.of(item));
+        when(store.findLinkByExternalSku(88L, "1004")).thenReturn(Optional.empty());
+        when(store.findSkuByCode("SP-1004")).thenReturn(Optional.of(new CatalogMappingStore.SkuRef(705L, 504L, "SP-1004")));
+        when(store.findLinkBySku(705L, 88L)).thenReturn(Optional.empty());
+
+        ImportReport report = service.importProducts(connection);
+
+        assertEquals("completed", report.status());
+        assertEquals(1, report.counters().skusLinked());
         assertEquals(0, report.counters().skusCreated());
+        verify(store, never()).createProduct(any(), any(), anyBoolean());
+        verify(store, never()).createSku(anyLong(), any(), any(), any());
+        verify(store).insertLink(705L, 88L, "1004", "1004", null, "VND", "NORMAL",
+                "https://shopiz-kappa.vercel.app/product/1004", new BigDecimal("99000"));
     }
 
     @Test

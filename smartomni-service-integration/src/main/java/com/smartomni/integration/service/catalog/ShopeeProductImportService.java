@@ -185,7 +185,12 @@ public class ShopeeProductImportService {
                 return;
             }
 
-            Long productId = null;
+            Long productId = plans.stream()
+                    .filter(p -> p.link != null)
+                    .map(p -> p.link.productId())
+                    .findFirst()
+                    .or(() -> plans.stream().filter(p -> p.sku != null).map(p -> p.sku.productId()).findFirst())
+                    .orElse(null);
             boolean productCreated = false;
             int changes = 0;
             String productUrl = "https://shopiz-kappa.vercel.app/product/" + dto.getPlatformItemId();
@@ -204,7 +209,7 @@ public class ShopeeProductImportService {
                     case UPDATE -> {
                         initStock(plan.link.skuId(), dto, v, run);
                         store.updateLinkMeta(plan.link.id(), dto.getPlatformItemId(),
-                                v.getSellerSku() != null ? v.getSellerSku() : plan.link.sellerSku(),
+                                trimmedOrNull(v.getSellerSku()) != null ? trimmedOrNull(v.getSellerSku()) : plan.link.sellerSku(),
                                 v.getCurrency(), dto.getPlatformStatus(), productUrl);
                         reportPrice(dto, v, priceChanges.apply(plan.link, v.getPrice(), v.getCurrency()), run);
                         changes++;
@@ -212,20 +217,22 @@ public class ShopeeProductImportService {
                     case LINK_EXISTING -> {
                         initStock(plan.sku.id(), dto, v, run);
                         store.insertLink(plan.sku.id(), connectionId, dto.getPlatformItemId(), v.getExternalSkuId(),
-                                v.getSellerSku(), v.getCurrency(), dto.getPlatformStatus(), productUrl, v.getPrice());
+                                trimmedOrNull(v.getSellerSku()), v.getCurrency(), dto.getPlatformStatus(), productUrl, v.getPrice());
                         run.skusLinked++;
                         changes++;
                     }
                     case CREATE -> {
+                        String sellerSku = trimmedOrNull(v.getSellerSku());
+                        String skuCode = sellerSku != null ? sellerSku : "SP-" + v.getExternalSkuId().trim();
                         if (productId == null) {
                             productId = store.createProduct(dto.getName() != null && !dto.getName().isBlank()
-                                    ? dto.getName() : v.getSellerSku(), dto.getDescription(), false);
+                                    ? dto.getName() : skuCode, dto.getDescription(), false);
                             productCreated = true;
                         }
-                        long skuId = store.createSku(productId, v.getSellerSku(), v.getVariantName(), v.getPrice());
+                        long skuId = store.createSku(productId, skuCode, v.getVariantName(), v.getPrice());
                         initStock(skuId, dto, v, run);
                         store.insertLink(skuId, connectionId, dto.getPlatformItemId(), v.getExternalSkuId(),
-                                v.getSellerSku(), v.getCurrency(), dto.getPlatformStatus(), productUrl, v.getPrice());
+                                sellerSku, v.getCurrency(), dto.getPlatformStatus(), productUrl, v.getPrice());
                         run.skusCreated++;
                         changes++;
                     }
@@ -253,32 +260,39 @@ public class ShopeeProductImportService {
         if (v.getExternalSkuId() == null || v.getExternalSkuId().isBlank()) {
             return new Plan(v, Action.UNMATCHED, null, null, "Variant has no platform SKU id");
         }
-        var existingLink = store.findLinkByExternalSku(connectionId, v.getExternalSkuId());
+        String externalSkuId = v.getExternalSkuId().trim();
+        var existingLink = store.findLinkByExternalSku(connectionId, externalSkuId);
         if (existingLink.isPresent()) {
             return new Plan(v, Action.UPDATE, existingLink.get(), null, null);
         }
-        if (v.getSellerSku() == null || v.getSellerSku().isBlank()) {
-            return new Plan(v, Action.UNMATCHED, null, null, "Item/Model has no seller SKU to match internal catalog");
+        String sellerSku = trimmedOrNull(v.getSellerSku());
+        if (sellerSku != null && sellerSkuCounts.getOrDefault(sellerSku, 0) > 1) {
+            return new Plan(v, Action.CONFLICT, null, null, "Seller SKU '" + sellerSku + "' is shared by multiple variants");
         }
-        if (sellerSkuCounts.getOrDefault(v.getSellerSku(), 0) > 1) {
-            return new Plan(v, Action.CONFLICT, null, null, "Seller SKU '" + v.getSellerSku() + "' is shared by multiple variants");
-        }
-        var sku = store.findSkuByCode(v.getSellerSku());
+        String skuCode = sellerSku != null ? sellerSku : "SP-" + externalSkuId;
+        var sku = store.findSkuByCode(skuCode);
         if (sku.isEmpty()) {
             return new Plan(v, Action.CREATE, null, null, null);
         }
         var linkedElsewhere = store.findLinkBySku(sku.get().id(), connectionId);
         if (linkedElsewhere.isPresent()) {
-            return new Plan(v, Action.CONFLICT, null, null, "Seller SKU '" + v.getSellerSku() + "' is already linked to another item");
+            return new Plan(v, Action.CONFLICT, null, null, "Seller SKU '" + skuCode + "' is already linked to another item");
         }
         return new Plan(v, Action.LINK_EXISTING, null, sku.get(), null);
+    }
+
+    private static String trimmedOrNull(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private static Map<String, Integer> countSellerSkus(List<VariantDto> variants) {
         Map<String, Integer> counts = new HashMap<>();
         for (VariantDto v : variants) {
-            if (v.getSellerSku() != null && !v.getSellerSku().isBlank()) {
-                counts.merge(v.getSellerSku(), 1, Integer::sum);
+            String sellerSku = trimmedOrNull(v.getSellerSku());
+            if (sellerSku != null) {
+                counts.merge(sellerSku, 1, Integer::sum);
             }
         }
         return counts;
