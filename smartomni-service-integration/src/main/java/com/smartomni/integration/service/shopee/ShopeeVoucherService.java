@@ -37,10 +37,22 @@ public class ShopeeVoucherService {
         MarketplaceConnection connection = tenantConnections.requireConnected();
         try {
             return voucherClient.listVouchers(connection.getId(), status).stream()
+                    .map(v -> hydrateIfMissingDetails(connection.getId(), v))
                     .map(ShopeeVoucherService::toDto)
                     .toList();
         } catch (ShopeeApiException ex) {
             throw translate(ex);
+        }
+    }
+
+    private ShopeeVoucher hydrateIfMissingDetails(Long connectionId, ShopeeVoucher summary) {
+        if (summary.displayChannelList() != null) {
+            return summary;
+        }
+        try {
+            return voucherClient.getVoucher(connectionId, summary.voucherId());
+        } catch (ShopeeApiException ex) {
+            return summary;
         }
     }
 
