@@ -19,6 +19,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -83,5 +84,42 @@ class ShopeeVoucherServiceTest {
                 .discountAmount(new BigDecimal("50000")).minBasketPrice(new BigDecimal("40000")).build()))
                 .isInstanceOf(BusinessException.class)
                 .hasMessageContaining("minBasketPrice");
+    }
+
+    @Test
+    void listVouchersHydratesDetailsWhenListOmitsDisplayChannels() {
+        Instant start = Instant.now().minusSeconds(60);
+        Instant end = start.plusSeconds(86400);
+        ShopeeVoucher privateSummary = new ShopeeVoucher(
+                101L, "PRIV1", "Private VIP", 1, 2, 50, 0,
+                start.getEpochSecond(), end.getEpochSecond(),
+                BigDecimal.ZERO, null, 15, null, null);
+        ShopeeVoucher privateDetail = new ShopeeVoucher(
+                101L, "PRIV1", "Private VIP", 1, 2, 50, 0,
+                start.getEpochSecond(), end.getEpochSecond(),
+                new BigDecimal("100000"), null, 15, new BigDecimal("30000"), List.of());
+        ShopeeVoucher publicWithChannels = new ShopeeVoucher(
+                102L, "PUB10", "Public Sale", 1, 2, 100, 2,
+                start.getEpochSecond(), end.getEpochSecond(),
+                BigDecimal.ZERO, null, 10, null, List.of(1));
+
+        when(client.listVouchers(20L, "all")).thenReturn(List.of(privateSummary, publicWithChannels));
+        when(client.getVoucher(20L, 101L)).thenReturn(privateDetail);
+
+        List<ShopeeVoucherDto> list = service.listVouchers("all");
+
+        assertThat(list).hasSize(2);
+        assertThat(list.get(0).getVoucherId()).isEqualTo(101L);
+        assertThat(list.get(0).isPrivateVoucher()).isTrue();
+        assertThat(list.get(0).getDisplayChannelList()).isEmpty();
+        assertThat(list.get(0).getMinBasketPrice()).isEqualByComparingTo("100000");
+        assertThat(list.get(0).getMaxPrice()).isEqualByComparingTo("30000");
+
+        assertThat(list.get(1).getVoucherId()).isEqualTo(102L);
+        assertThat(list.get(1).isPrivateVoucher()).isFalse();
+        assertThat(list.get(1).getDisplayChannelList()).containsExactly(1);
+
+        verify(client).getVoucher(20L, 101L);
+        verify(client, never()).getVoucher(20L, 102L);
     }
 }
