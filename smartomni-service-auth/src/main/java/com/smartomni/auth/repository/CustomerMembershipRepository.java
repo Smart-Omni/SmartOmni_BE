@@ -21,7 +21,7 @@ public class CustomerMembershipRepository {
     public void join(Long tenantId, Long customerId) {
         entityManager.createNativeQuery(
                         "INSERT INTO customer_shop_memberships (tenant_id, customer_id) VALUES (:tenantId, :customerId) "
-                                + "ON CONFLICT DO NOTHING")
+                                + "ON CONFLICT (tenant_id, customer_id) DO NOTHING")
                 .setParameter("tenantId", tenantId)
                 .setParameter("customerId", customerId)
                 .executeUpdate();
