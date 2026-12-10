@@ -42,6 +42,9 @@ class UserControllerTest {
     private UserService userService;
 
     @MockBean
+    private com.smartomni.auth.service.EmailVerificationService emailVerificationService;
+
+    @MockBean
     private JwtTokenProvider jwtTokenProvider;
 
     @MockBean
@@ -59,6 +62,21 @@ class UserControllerTest {
 
     @MockBean
     private org.springframework.data.jpa.mapping.JpaMetamodelMappingContext jpaMetamodelMappingContext;
+
+    @Test
+    void customerCanConfirmEmailAndMalformedCodesAreRejected() throws Exception {
+        String token = "customer-token";
+        when(jwtTokenProvider.parseClaims(token)).thenReturn(org.mockito.Mockito.mock(io.jsonwebtoken.Claims.class));
+        when(jwtTokenProvider.getUserId(token)).thenReturn(5L);
+        when(jwtTokenProvider.getRole(token)).thenReturn("CUSTOMER");
+        var confirm = org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                .post("/api/v1/users/me/email-verification/confirm")
+                .header("Authorization", "Bearer " + token).contentType(MediaType.APPLICATION_JSON);
+
+        mockMvc.perform(confirm.content("{\"code\":\"123456\"}")).andExpect(status().isOk());
+        verify(emailVerificationService).confirm(5L, "123456");
+        mockMvc.perform(confirm.content("{\"code\":\"12ab\"}")).andExpect(status().isBadRequest());
+    }
 
     @Test
     void tenantAdminCanListUsers() throws Exception {

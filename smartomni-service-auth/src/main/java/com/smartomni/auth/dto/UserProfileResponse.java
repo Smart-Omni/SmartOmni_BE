@@ -21,6 +21,9 @@ public class UserProfileResponse {
     @JsonProperty("full_name")
     private String fullName;
 
+    @JsonProperty("email_verified")
+    private boolean emailVerified;
+
     private String phone;
 
     private String avatar;
