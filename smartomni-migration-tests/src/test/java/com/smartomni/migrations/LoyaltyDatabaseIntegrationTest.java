@@ -485,6 +485,13 @@ class LoyaltyDatabaseIntegrationTest {
                 assertEquals("ORD-1", detail.orders().get(0).platformOrderId());
                 assertEquals("tiktok_shop", detail.spendByPlatform().get(0).platform());
                 assertEquals(1, members.list(shopA, null, true, 0, 20).summary().consented());
+                // Every staff role sees the same data through RLS.
+                for (String role : List.of("tenant_admin", "admin")) {
+                    setRls(app, shopA, role);
+                    assertEquals(1, members.list(shopA, "lan@x", true, 0, 20).totalElements());
+                    assertEquals(1, members.detail(shopA, lan).orders().size());
+                }
+                setRls(app, shopA, "manager");
                 assertEquals("CUSTOMER_NOT_FOUND", assertThrows(BusinessException.class,
                         () -> members.detail(shopA, other)).getErrorCode());
 

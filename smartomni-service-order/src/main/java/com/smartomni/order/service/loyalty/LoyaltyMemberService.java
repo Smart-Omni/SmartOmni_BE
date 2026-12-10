@@ -57,7 +57,7 @@ public class LoyaltyMemberService {
             String q = query.trim();
             String like = like(q);
             // Phones are stored as +84...; let the shop type the local 0... form.
-            String phoneLike = q.matches("0[\\d\\s.-]+") ? like(q.replaceAll("\\D", "").substring(1)) : like;
+            String phoneLike = q.matches("0([\\s.-]*\\d){3,}") ? like(q.replaceAll("\\D", "").substring(1)) : like;
             where.append("AND (u.full_name ILIKE ? OR m.member_code ILIKE ? "
                     + "OR (m.contact_consent_at IS NOT NULL AND (u.email ILIKE ? OR u.phone ILIKE ?))) ");
             args.addAll(List.of(like, like, like, phoneLike));
