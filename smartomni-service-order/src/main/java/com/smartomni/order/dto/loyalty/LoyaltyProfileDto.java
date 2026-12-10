@@ -24,6 +24,11 @@ public class LoyaltyProfileDto {
     private String nextTier;
     private Long nextTierThreshold;
     private long pointsToNextTier;
+    /** The customer's code at this shop. */
+    private String memberCode;
+    /** Whether the customer lets this shop see their email and phone. */
+    private boolean contactConsent;
+    private boolean emailVerified;
     @Builder.Default
     private List<PlatformProgress> platforms = List.of();
 

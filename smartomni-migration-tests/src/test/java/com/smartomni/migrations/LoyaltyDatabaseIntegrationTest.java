@@ -421,6 +421,81 @@ class LoyaltyDatabaseIntegrationTest {
         }
     }
 
+    @Test
+    void shopSeesOnlyItsMembersAndContactsOnlyAfterConsent() throws Exception {
+        String dbName = "members_" + UUID.randomUUID().toString().replace("-", "");
+        try (Connection c = postgres.getPostgresDatabase().getConnection()) {
+            exec(c, "CREATE DATABASE " + dbName + " OWNER smartomni_migrator");
+        }
+        String jdbcUrl = postgres.getJdbcUrl("postgres", dbName);
+        Flyway.configure().dataSource(jdbcUrl, "smartomni_migrator", TEST_PASSWORD)
+                .locations("classpath:db/migration").load().migrate();
+
+        try (Connection admin = postgres.getDatabase("postgres", dbName).getConnection()) {
+            long shopA = insertTenant(admin, "membera");
+            long shopB = insertTenant(admin, "memberb");
+            long lan = insertUser(admin, shopA, "lan@x.test", "customer");
+            long minh = insertUser(admin, shopA, "minh@x.test", "customer");
+            long other = insertUser(admin, shopB, "other@x.test", "customer");
+            exec(admin, "UPDATE users SET phone = '+84901234567', full_name = 'Lan', email_verified_at = NULL WHERE id = " + lan);
+            long order = insertOrder(admin, shopA, "ORD-1", "completed", BigDecimal.valueOf(550000),
+                    Instant.now().minus(16, ChronoUnit.DAYS), Instant.now().minus(1, ChronoUnit.DAYS));
+
+            try (Connection app = DriverManager.getConnection(jdbcUrl, "smartomni_app", TEST_PASSWORD)) {
+                JdbcTemplate jdbc = new JdbcTemplate(new SingleConnectionDataSource(app, true));
+                LoyaltyCustomerService customers = new LoyaltyCustomerService(jdbc);
+                var members = new com.smartomni.order.service.loyalty.LoyaltyMemberService(jdbc,
+                        new LoyaltyRewardService(jdbc, mock(LoyaltyVoucherWorker.class)));
+                var claim = new ClaimPointsRequest(order, BigDecimal.valueOf(550000));
+
+                setRls(app, shopA, "customer");
+                assertEquals("EMAIL_NOT_VERIFIED", assertThrows(BusinessException.class,
+                        () -> customers.claimOrderPoints(lan, shopA, claim)).getErrorCode());
+                exec(admin, "UPDATE users SET email_verified_at = now() WHERE id = " + lan);
+                customers.claimOrderPoints(lan, shopA, claim);
+
+                setRls(app, shopA, "manager");
+                var earned = members.list(shopA, null, true, 0, 20);
+                assertEquals(1, earned.totalElements());
+                var row = earned.content().get(0);
+                assertEquals("l***@x.test", row.email());
+                assertEquals("+84****567", row.phone());
+                assertEquals(550L, row.totalPoints());
+                assertEquals("Gold", row.tier());
+                assertEquals(0, new BigDecimal("550000").compareTo(row.totalSpent()));
+                assertEquals(2, members.list(shopA, null, false, 0, 20).totalElements());
+                // Masked contacts cannot be probed through the search; name and member code always work.
+                assertEquals(0, members.list(shopA, "lan@x", false, 0, 20).totalElements());
+                assertEquals(0, members.list(shopA, "0901234567", false, 0, 20).totalElements());
+                assertEquals(1, members.list(shopA, row.memberCode(), false, 0, 20).totalElements());
+
+                setRls(app, shopA, "customer");
+                members.setContactConsent(shopA, lan, true);
+                LoyaltyProfileDto mine = customers.getMyProfile(lan, shopA);
+                assertTrue(mine.isContactConsent());
+                assertTrue(mine.isEmailVerified());
+                assertEquals(row.memberCode(), mine.getMemberCode());
+
+                setRls(app, shopA, "manager");
+                assertEquals(1, members.list(shopA, "lan@x", false, 0, 20).totalElements());
+                assertEquals(1, members.list(shopA, "0901 234 567", false, 0, 20).totalElements());
+                assertEquals(0, members.list(shopA, "%", false, 0, 20).totalElements());
+                var detail = members.detail(shopA, lan);
+                assertEquals("lan@x.test", detail.customer().email());
+                assertEquals("ORD-1", detail.orders().get(0).platformOrderId());
+                assertEquals("tiktok_shop", detail.spendByPlatform().get(0).platform());
+                assertEquals(1, members.list(shopA, null, true, 0, 20).summary().consented());
+                assertEquals("CUSTOMER_NOT_FOUND", assertThrows(BusinessException.class,
+                        () -> members.detail(shopA, other)).getErrorCode());
+
+                setRls(app, shopB, "manager");
+                assertEquals("CUSTOMER_NOT_FOUND", assertThrows(BusinessException.class,
+                        () -> members.detail(shopB, minh)).getErrorCode());
+                assertEquals(0, members.list(shopB, null, true, 0, 20).totalElements());
+            }
+        }
+    }
+
     private static com.smartomni.order.dto.loyalty.LoyaltyTierSetupDto.Tier tier(Long campaignId, String name, long points, int percent) {
         return com.smartomni.order.dto.loyalty.LoyaltyTierSetupDto.Tier.builder().campaignId(campaignId).name(name)
                 .requiredPoints(points).discountPercent(BigDecimal.valueOf(percent)).build();
@@ -481,6 +556,7 @@ class LoyaltyDatabaseIntegrationTest {
             }
         }
         if (customer) {
+            exec(c, "UPDATE users SET email_verified_at = now() WHERE id = " + id);
             joinShop(c, tenantId, id);
         }
         return id;
