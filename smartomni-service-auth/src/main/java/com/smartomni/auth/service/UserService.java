@@ -27,6 +27,9 @@ public interface UserService {
      */
     UserProfileResponse updateCurrentUserProfile(Long userId, UpdateProfileRequest request);
 
+    /** Records that the user confirmed their email OTP. */
+    UserProfileResponse markEmailVerified(Long userId);
+
     // ======================== ADMIN APIs ========================
 
     /**

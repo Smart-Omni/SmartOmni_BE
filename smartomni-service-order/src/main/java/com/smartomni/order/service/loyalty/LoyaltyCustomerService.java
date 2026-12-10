@@ -54,6 +54,8 @@ public class LoyaltyCustomerService {
                     HttpStatus.FORBIDDEN, "FORBIDDEN_CUSTOMER_ROLE");
         }
 
+        requireVerifiedEmail(jdbcTemplate, customerId);
+
         // The shopper pastes the marketplace order id; who bought the order is not checked, only that it is unclaimed.
         Long orderId = byPlatformOrderId
                 ? resolvePlatformOrder(tenantId, request.getPlatformOrderId(), request.getPlatform())
@@ -149,6 +151,15 @@ public class LoyaltyCustomerService {
         List<LoyaltyProfileDto.PlatformProgress> platforms = loadPlatformProgress(customerId, tenantId, totalPoints);
         profile.setPlatforms(platforms);
         applyConfiguredTiers(profile, platforms);
+        jdbcTemplate.query(
+                "SELECT m.member_code, m.contact_consent_at, u.email_verified_at FROM customer_shop_memberships m "
+                        + "JOIN users u ON u.id = m.customer_id WHERE m.tenant_id = ? AND m.customer_id = ?",
+                (java.sql.ResultSet rs) -> {
+                    profile.setMemberCode(rs.getString("member_code"));
+                    profile.setContactConsent(rs.getTimestamp("contact_consent_at") != null);
+                    profile.setEmailVerified(rs.getTimestamp("email_verified_at") != null);
+                },
+                tenantId, customerId);
         return profile;
     }
 
@@ -341,6 +352,17 @@ public class LoyaltyCustomerService {
                 (rs, rowNum) -> rs.getString("role"),
                 tenantId, customerId);
         return !roles.isEmpty() && "customer".equalsIgnoreCase(roles.get(0));
+    }
+
+    /** Earning or spending points needs a verified email (V39), so points belong to a reachable person. */
+    static void requireVerifiedEmail(JdbcTemplate jdbcTemplate, Long customerId) {
+        Boolean verified = jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND email_verified_at IS NOT NULL)",
+                Boolean.class, customerId);
+        if (!Boolean.TRUE.equals(verified)) {
+            throw new BusinessException("Verify your email before using loyalty points",
+                    HttpStatus.FORBIDDEN, "EMAIL_NOT_VERIFIED");
+        }
     }
 
     private static void requireCustomerTenantContext(Long customerId, Long tenantId) {

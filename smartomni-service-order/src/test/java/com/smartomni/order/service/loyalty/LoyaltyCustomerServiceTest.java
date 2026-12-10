@@ -38,6 +38,23 @@ class LoyaltyCustomerServiceTest {
     @InjectMocks
     private LoyaltyCustomerService service;
 
+    @org.junit.jupiter.api.BeforeEach
+    void emailIsVerified() {
+        org.mockito.Mockito.lenient().when(jdbcTemplate.queryForObject(contains("email_verified_at"), eq(Boolean.class), eq(10L)))
+                .thenReturn(true);
+    }
+
+    @Test
+    void rejectsClaimWhenEmailIsNotVerified() {
+        when(jdbcTemplate.query(contains("FROM users"), any(RowMapper.class), eq(1L), eq(10L)))
+                .thenReturn(List.of("customer"));
+        when(jdbcTemplate.queryForObject(contains("email_verified_at"), eq(Boolean.class), eq(10L))).thenReturn(false);
+
+        assertThatThrownBy(() -> service.claimOrderPoints(10L, 1L, new ClaimPointsRequest(100L, BigDecimal.valueOf(1000))))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(ex -> assertThat(((BusinessException) ex).getErrorCode()).isEqualTo("EMAIL_NOT_VERIFIED"));
+    }
+
     @Test
     void rejectsMissingTenantOrUserContext() {
         assertThatThrownBy(() -> service.claimOrderPoints(10L, null, new ClaimPointsRequest(100L, BigDecimal.valueOf(1000))))

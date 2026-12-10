@@ -606,4 +606,23 @@ BEGIN
     RAISE EXCEPTION 'Customer accounts must be global (users.tenant_id IS NULL)';
   END IF;
 END $$;
+
+-- =========================================================
+-- V39: customer identity (chỉ kiểm tra khi cột đã tồn tại)
+-- =========================================================
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                  WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'email_verified_at') THEN
+    RETURN;
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'uq_customer_shop_memberships_code'
+                  AND conrelid = 'public.customer_shop_memberships'::regclass) THEN
+    RAISE EXCEPTION 'customer_shop_memberships.member_code must be unique per tenant';
+  END IF;
+  IF NOT has_column_privilege('smartomni_app', 'public.customer_shop_memberships', 'contact_consent_at', 'UPDATE')
+     OR has_column_privilege('smartomni_app', 'public.customer_shop_memberships', 'member_code', 'UPDATE') THEN
+    RAISE EXCEPTION 'smartomni_app may update only contact_consent_at on customer_shop_memberships';
+  END IF;
+END $$;
 COMMIT;
