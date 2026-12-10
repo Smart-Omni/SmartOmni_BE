@@ -12,5 +12,8 @@ public interface EmailService {
      * @param resetToken token khôi phục mật khẩu
      */
     void sendPasswordResetEmail(String toEmail, String resetToken);
+
+    /** Sends the 6-digit email verification code; throws when the mail server rejects it. */
+    void sendEmailVerificationCode(String toEmail, String code);
 }
 

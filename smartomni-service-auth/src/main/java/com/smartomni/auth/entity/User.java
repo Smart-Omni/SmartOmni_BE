@@ -70,6 +70,10 @@ public class User extends BaseTenantEntity {
     @Builder.Default
     private Long tokenVersion = 0L;
 
+    /** When the email owner confirmed an OTP; null = not verified (V39). */
+    @Column(name = "email_verified_at")
+    private Instant emailVerifiedAt;
+
     public enum UserRole {
         SUPER_ADMIN,
         ADMIN,

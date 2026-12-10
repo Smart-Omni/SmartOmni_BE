@@ -67,6 +67,8 @@ public class LoyaltyRewardService {
                     HttpStatus.FORBIDDEN, "FORBIDDEN_CUSTOMER_ROLE");
         }
 
+        LoyaltyCustomerService.requireVerifiedEmail(jdbcTemplate, customerId);
+
         // 3. Load campaign + connection state
         List<CampaignRow> campaigns = jdbcTemplate.query(
                 "SELECT c.id, c.required_points, c.quantity, c.reserved_count, c.status, "

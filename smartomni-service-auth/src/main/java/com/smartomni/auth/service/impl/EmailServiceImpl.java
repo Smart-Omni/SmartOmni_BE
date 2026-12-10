@@ -42,7 +42,7 @@ public class EmailServiceImpl implements EmailService {
                 resetLink
         );
 
-        JavaMailSender mailSender = (mailHost == null || mailHost.isBlank()) ? null : mailSenderProvider.getIfAvailable();
+        JavaMailSender mailSender = mailSender();
         if (mailSender != null) {
             try {
                 SimpleMailMessage message = new SimpleMailMessage();
@@ -59,6 +59,32 @@ public class EmailServiceImpl implements EmailService {
             log.info("SMTP is not configured (SPRING_MAIL_HOST is empty). Simulated sending password reset email to {}: token={}, link={}",
                     toEmail, resetToken, resetLink);
         }
+    }
+
+    @Override
+    public void sendEmailVerificationCode(String toEmail, String code) {
+        JavaMailSender mailSender = mailSender();
+        if (mailSender == null) {
+            log.info("SMTP is not configured (SPRING_MAIL_HOST is empty). Simulated email verification code: {}", code);
+            return;
+        }
+        SimpleMailMessage message = new SimpleMailMessage();
+        message.setFrom(mailFrom);
+        message.setTo(toEmail);
+        message.setSubject("[SmartOmni] Mã xác minh email");
+        message.setText("Xin chào,\n\nMã xác minh email của bạn là: " + code
+                + "\n\nMã có hiệu lực trong 10 phút. Không chia sẻ mã này cho bất kỳ ai.\n\n"
+                + "Trân trọng,\nĐội ngũ hỗ trợ SmartOmni");
+        try {
+            mailSender.send(message);
+        } catch (RuntimeException e) {
+            log.error("Failed to send email verification code: {}", e.getMessage());
+            throw e;
+        }
+    }
+
+    private JavaMailSender mailSender() {
+        return (mailHost == null || mailHost.isBlank()) ? null : mailSenderProvider.getIfAvailable();
     }
 }
 

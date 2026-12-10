@@ -976,6 +976,35 @@ class DatabaseMigrationTest {
     }
 
     @Test
+    void v39AddsMemberCodesAndLetsTheShopSessionUpdateOnlyConsent() throws Exception {
+        String url = newDatabase();
+        Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
+                .defaultSchema("public").target("38").load().migrate();
+        try (Connection admin = connect(url, "postgres")) {
+            execute(admin, "INSERT INTO tenants(name,subdomain) VALUES ('Shop A','shop-a'),('Shop B','shop-b')");
+            execute(admin, "INSERT INTO users(email,password_hash,role) VALUES ('c1@x.test','h','customer'),('c2@x.test','h','customer')");
+            execute(admin, "INSERT INTO customer_shop_memberships(tenant_id,customer_id) VALUES (1,1),(1,2),(2,1)");
+        }
+        flyway(url).migrate();
+        try (Connection admin = connect(url, "postgres")) {
+            assertEquals(3, count(admin, "SELECT count(DISTINCT member_code) FROM customer_shop_memberships WHERE length(member_code)=10"));
+            assertEquals(0, count(admin, "SELECT count(*) FROM customer_shop_memberships WHERE contact_consent_at IS NOT NULL"));
+            assertEquals(0, count(admin, "SELECT count(*) FROM users WHERE email_verified_at IS NOT NULL"));
+            execute(admin, Files.readString(Path.of("..", "scripts", "db", "verify-schema.sql")));
+        }
+        try (Connection app = connect(url, "smartomni_app")) {
+            app.setAutoCommit(false);
+            RlsSession.set(app, "app.tenant_id", "1");
+            RlsSession.set(app, "app.user_role", "customer");
+            // RLS keeps the update inside the current shop.
+            assertEquals(1, count(app, "WITH u AS (UPDATE customer_shop_memberships SET contact_consent_at = now() "
+                    + "WHERE customer_id = 1 RETURNING 1) SELECT count(*) FROM u"));
+            assertThrows(Exception.class, () -> execute(app, "UPDATE customer_shop_memberships SET member_code = 'X'"));
+            app.rollback();
+        }
+    }
+
+    @Test
     void v36BackfillsSkuCostPriceUnderRlsAndRejectsNegativeValues() throws Exception {
         String url = newDatabase();
         Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)

@@ -2,11 +2,13 @@ package com.smartomni.auth.controller;
 
 import com.smartomni.auth.dto.AdminUpdateUserRequest;
 import com.smartomni.auth.dto.AssignRolesRequest;
+import com.smartomni.auth.dto.ConfirmEmailRequest;
 import com.smartomni.auth.dto.CreateUserRequest;
 import com.smartomni.auth.dto.PageResponse;
 import com.smartomni.auth.dto.UpdateProfileRequest;
 import com.smartomni.auth.dto.UpdateUserStatusRequest;
 import com.smartomni.auth.dto.UserProfileResponse;
+import com.smartomni.auth.service.EmailVerificationService;
 import com.smartomni.auth.service.UserService;
 import com.smartomni.common.dto.ApiResponse;
 import org.springframework.security.core.GrantedAuthority;
@@ -36,6 +38,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class UserController {
 
     private final UserService userService;
+    private final EmailVerificationService emailVerificationService;
 
     /**
      * GET /api/v1/users/me hoặc /api/users/me
@@ -68,6 +71,19 @@ public class UserController {
         Long userId = resolveCurrentUserId();
         UserProfileResponse updatedProfile = userService.updateCurrentUserProfile(userId, request);
         return ApiResponse.success("Cập nhật thông tin cá nhân thành công", updatedProfile);
+    }
+
+    /** Sends a 6-digit code to the current user's email. */
+    @PostMapping("/me/email-verification")
+    public ApiResponse<Void> sendEmailVerification() {
+        emailVerificationService.sendCode(resolveCurrentUserId());
+        return ApiResponse.success("Đã gửi mã xác minh", null);
+    }
+
+    @PostMapping("/me/email-verification/confirm")
+    public ApiResponse<UserProfileResponse> confirmEmail(@Valid @RequestBody ConfirmEmailRequest request) {
+        return ApiResponse.success("Đã xác minh email",
+                emailVerificationService.confirm(resolveCurrentUserId(), request.code()));
     }
 
     private String resolveCurrentUserRole() {

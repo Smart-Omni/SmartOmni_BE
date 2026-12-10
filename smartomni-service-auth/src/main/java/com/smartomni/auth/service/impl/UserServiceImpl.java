@@ -10,6 +10,7 @@ import com.smartomni.auth.dto.UserProfileResponse;
 import com.smartomni.auth.entity.User;
 import com.smartomni.auth.repository.TenantLookupRepository;
 import com.smartomni.auth.repository.UserRepository;
+import com.smartomni.auth.service.PhoneNumbers;
 import com.smartomni.auth.service.UserService;
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.common.exception.ResourceNotFoundException;
@@ -24,6 +25,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -67,7 +69,8 @@ public class UserServiceImpl implements UserService {
             user.setFullName(request.getFullName().trim());
         }
         if (request.getPhone() != null) {
-            user.setPhone(request.getPhone().trim());
+            user.setPhone(user.getRole() == User.UserRole.CUSTOMER
+                    ? PhoneNumbers.normalize(request.getPhone()) : request.getPhone().trim());
         }
         if (request.getAvatar() != null) {
             user.setAvatar(request.getAvatar().trim());
@@ -76,6 +79,19 @@ public class UserServiceImpl implements UserService {
         User updatedUser = userRepository.save(user);
         String subdomain = resolveSubdomain(updatedUser.getTenantId());
         return mapToProfileResponse(updatedUser, subdomain);
+    }
+
+    @Override
+    @Transactional
+    public UserProfileResponse markEmailVerified(Long userId) {
+        setRlsContext("app.auth_user_id", userId.toString());
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy thông tin người dùng với ID: " + userId));
+        if (user.getEmailVerifiedAt() == null) {
+            user.setEmailVerifiedAt(Instant.now());
+            user = userRepository.save(user);
+        }
+        return mapToProfileResponse(user, resolveSubdomain(user.getTenantId()));
     }
 
     private String resolveSubdomain(Long tenantId) {
@@ -93,6 +109,7 @@ public class UserServiceImpl implements UserService {
                 .id(user.getId())
                 .email(user.getEmail())
                 .fullName(user.getFullName())
+                .emailVerified(user.getEmailVerifiedAt() != null)
                 .phone(user.getPhone())
                 .avatar(user.getAvatar())
                 .role(user.getRole() != null ? user.getRole().name() : null)

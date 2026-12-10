@@ -102,7 +102,7 @@ public class AuthServiceImpl implements AuthService {
                 .email(email)
                 .passwordHash(passwordEncoder.encode(request.getPassword()))
                 .fullName(request.getFullName().trim())
-                .phone(request.getPhone() != null && !request.getPhone().trim().isEmpty() ? request.getPhone().trim() : null)
+                .phone(registeredPhone(request.getPhone(), targetRole))
                 .avatar(request.getAvatar() != null && !request.getAvatar().trim().isEmpty() ? request.getAvatar().trim() : null)
                 .role(targetRole)
                 .status(User.UserStatus.ACTIVE)
@@ -460,6 +460,13 @@ public class AuthServiceImpl implements AuthService {
 
     private RefreshTokenStore refreshTokens() {
         return new RefreshTokenStore(stringRedisTemplate);
+    }
+
+    private static String registeredPhone(String phone, User.UserRole role) {
+        if (phone == null || phone.isBlank()) {
+            return null;
+        }
+        return role == User.UserRole.CUSTOMER ? com.smartomni.auth.service.PhoneNumbers.normalize(phone) : phone.trim();
     }
 
     private static boolean isCustomer(User user) {

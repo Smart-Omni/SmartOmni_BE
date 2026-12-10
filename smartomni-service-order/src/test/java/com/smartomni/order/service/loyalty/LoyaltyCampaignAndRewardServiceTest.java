@@ -48,6 +48,12 @@ class LoyaltyCampaignAndRewardServiceTest {
     @Mock
     private IntegrationVoucherClient integrationVoucherClient;
 
+    @org.junit.jupiter.api.BeforeEach
+    void emailIsVerified() {
+        org.mockito.Mockito.lenient().when(jdbcTemplate.queryForObject(contains("email_verified_at"), eq(Boolean.class), eq(10L)))
+                .thenReturn(true);
+    }
+
     @Test
     void customerRewardRequestFailsWithDetailedErrorWhenInsufficientPoints() {
         LoyaltyRewardService rewardService = new LoyaltyRewardService(jdbcTemplate, voucherWorker);
