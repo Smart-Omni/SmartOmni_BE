@@ -42,7 +42,7 @@ import java.util.Optional;
  * hoàn tồn kho khi CANCELLED và ghi nhận doanh thu vào seller_wallet_ledger khi COMPLETED.
  * <p>
  * Mapping, transition table, stock and return rules are per marketplace ({@link MarketplaceOrderPolicy}); this class
- * keeps only what every marketplace shares: idempotency, staleness by platform update time, the staff rule, history,
+ * keeps only what every marketplace shares: idempotency, staleness by platform update time, the manager rule, history,
  * wallet ledger and tenant scope.
  */
 @Slf4j
@@ -178,7 +178,7 @@ public class OrderService {
         }
         Order order = orderRepository.findByIdAndTenantId(orderId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Đơn hàng không tồn tại: " + orderId));
-        return updateOrderStatus(order, newStatus, OrderStatusHistory.OrderChangeSource.STAFF);
+        return updateOrderStatus(order, newStatus, OrderStatusHistory.OrderChangeSource.MANAGER);
     }
 
     /**
@@ -188,7 +188,7 @@ public class OrderService {
      * 3. Hoàn trả tồn kho nếu CANCELLED và sàn yêu cầu (policy).
      * 4. Ghi nhận doanh thu vào seller_wallet_ledger nếu COMPLETED.
      * <p>
-     * A staff change that is not allowed throws. A marketplace change that the platform's table does not allow is
+     * A manager change that is not allowed throws. A marketplace change that the platform's table does not allow is
      * logged and skipped (no exception, so the message is not retried into the DLQ) and the order is flagged
      * {@link #RECONCILIATION_STATUS_CONFLICT}.
      */
@@ -200,9 +200,9 @@ public class OrderService {
         }
         MarketplaceOrderPolicy policy = policies.forPlatform(order.getPlatform());
 
-        if (source == OrderStatusHistory.OrderChangeSource.STAFF) {
+        if (source == OrderStatusHistory.OrderChangeSource.MANAGER) {
             if (previousStatus != Order.OrderStatus.PENDING || newStatus != Order.OrderStatus.TO_SHIP) {
-                throw new BusinessException("Nhân viên chỉ được chuyển PENDING sang TO_SHIP",
+                throw new BusinessException("Manager chỉ được chuyển PENDING sang TO_SHIP",
                         HttpStatus.CONFLICT, "INVALID_ORDER_STATUS_TRANSITION");
             }
         } else if (!policy.canTransition(previousStatus, newStatus)) {
@@ -612,7 +612,7 @@ public class OrderService {
             orderItemRepository.save(orderItem);
         }
 
-        recordStatusHistory(order, Order.OrderStatus.PENDING, OrderStatusHistory.OrderChangeSource.STAFF, TenantContext.getCurrentUserId());
+        recordStatusHistory(order, Order.OrderStatus.PENDING, OrderStatusHistory.OrderChangeSource.MANAGER, TenantContext.getCurrentUserId());
 
         return getOrderDetail(order.getId());
     }
