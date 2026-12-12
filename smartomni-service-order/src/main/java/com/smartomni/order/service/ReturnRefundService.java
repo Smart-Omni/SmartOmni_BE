@@ -172,7 +172,7 @@ public class ReturnRefundService {
         history.setTenantId(tenantId);
         history.setOrderId(order.getId());
         history.setStatus(order.getStatus());
-        history.setSource(OrderStatusHistory.OrderChangeSource.STAFF);
+        history.setSource(OrderStatusHistory.OrderChangeSource.MANAGER);
         orderStatusHistoryRepository.save(history);
 
         return mapToReturnDetailDto(refund);
