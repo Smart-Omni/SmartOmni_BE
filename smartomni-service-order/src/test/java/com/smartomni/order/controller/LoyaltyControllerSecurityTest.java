@@ -36,7 +36,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-/** Customers never see the shop's customer list; staff can never grant consent on a customer's behalf. */
+/** Customers never see the shop's customer list; managers can never grant consent on a customer's behalf. */
 @SpringJUnitWebConfig(LoyaltyControllerSecurityTest.TestConfig.class)
 class LoyaltyControllerSecurityTest {
 

@@ -102,7 +102,7 @@ class OrderLifecycleTest {
 
         ArgumentCaptor<OrderStatusHistory> history = ArgumentCaptor.forClass(OrderStatusHistory.class);
         verify(orderStatusHistoryRepository).save(history.capture());
-        assertEquals(OrderStatusHistory.OrderChangeSource.STAFF, history.getValue().getSource());
+        assertEquals(OrderStatusHistory.OrderChangeSource.MANAGER, history.getValue().getSource());
     }
 
     @Test
