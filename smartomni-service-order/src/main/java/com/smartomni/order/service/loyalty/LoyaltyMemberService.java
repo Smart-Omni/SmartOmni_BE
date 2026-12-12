@@ -115,7 +115,7 @@ public class LoyaltyMemberService {
         return new LoyaltyMemberDto.Detail(customer, orders, spend, rewardService.listMyVouchers(customerId, tenantId));
     }
 
-    /** Only the customer themself calls this (ROLE_CUSTOMER, id from the JWT); staff have no path to change consent. */
+    /** Only the customer themself calls this (ROLE_CUSTOMER, id from the JWT); managers have no path to change consent. */
     @Transactional
     public void setContactConsent(Long tenantId, Long customerId, boolean granted) {
         int updated = jdbcTemplate.update(

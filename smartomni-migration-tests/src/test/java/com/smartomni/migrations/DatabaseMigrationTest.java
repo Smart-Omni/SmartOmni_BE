@@ -577,7 +577,7 @@ class DatabaseMigrationTest {
             assertEquals(3, count(admin, "SELECT count(*) FROM manager_invitations WHERE role='MANAGER'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM manager_invitations WHERE invited_email='m1@a.test' AND status='PENDING'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM manager_invitations WHERE invited_email='m2@a.test' AND status='ACCEPTED'"));
-            assertEquals(2, count(admin, "SELECT count(*) FROM order_status_history WHERE source='staff'"));
+            assertEquals(2, count(admin, "SELECT count(*) FROM order_status_history WHERE source='manager'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM order_status_history WHERE source='marketplace_webhook'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM order_status_history WHERE source='system'"));
             assertEquals(1, count(admin, "SELECT count(*) FROM order_status_history "
@@ -586,7 +586,7 @@ class DatabaseMigrationTest {
             assertEquals("super_admin,admin,tenant_admin,customer,manager", string(admin,
                     "SELECT string_agg(e.enumlabel::text, ',' ORDER BY e.enumsortorder) FROM pg_enum e "
                             + "JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='user_role'"));
-            assertEquals("staff,marketplace_webhook,system", string(admin,
+            assertEquals("manager,marketplace_webhook,system", string(admin,
                     "SELECT string_agg(e.enumlabel::text, ',' ORDER BY e.enumsortorder) FROM pg_enum e "
                             + "JOIN pg_type t ON t.oid=e.enumtypid WHERE t.typname='order_change_source'"));
             assertThrows(Exception.class, () -> execute(admin,
