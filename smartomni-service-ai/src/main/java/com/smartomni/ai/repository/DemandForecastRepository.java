@@ -17,4 +17,13 @@ public interface DemandForecastRepository extends JpaRepository<DemandForecast, 
 
     List<DemandForecast> findByTenantIdAndSkuIdAndForecastDateBetweenOrderByForecastDateAsc(
             Long tenantId, Long skuId, LocalDate fromDate, LocalDate toDate);
+
+    List<DemandForecast> findByTenantIdAndModelVersionIdAndSkuIdAndForecastDateGreaterThanEqualOrderByForecastDateAsc(
+            Long tenantId, Long modelVersionId, Long skuId, LocalDate fromDate);
+
+    List<DemandForecast> findByTenantIdAndModelVersionIdAndSkuIdAndForecastDateBetweenOrderByForecastDateAsc(
+            Long tenantId, Long modelVersionId, Long skuId, LocalDate fromDate, LocalDate toDate);
+
+    List<DemandForecast> findByTenantIdAndModelVersionIdAndForecastDateBetweenOrderBySkuIdAscForecastDateAsc(
+            Long tenantId, Long modelVersionId, LocalDate fromDate, LocalDate toDate);
 }

@@ -35,6 +35,8 @@ spring:
 smartomni:
   jwt:
     secret: ${JWT_SECRET}
+  jobs:
+    token: ${SMARTOMNI_JOBS_TOKEN:}
   tenant:
     supported-base-domains:
       - smartomni.vn
