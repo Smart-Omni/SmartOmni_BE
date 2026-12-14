@@ -7,6 +7,8 @@ import com.smartomni.ai.dto.advisor.GenerateSnapshotRequest;
 import com.smartomni.ai.dto.advisor.UpsertPlanningConfigRequest;
 import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse.WhatIfSimulationRequest;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
+import com.smartomni.ai.entity.DemandForecast;
+import com.smartomni.ai.service.DemandForecastService.ActiveForecastBundle;
 import com.smartomni.common.exception.BusinessException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -277,5 +279,128 @@ class InventoryAdvisorServiceTest {
         assertTrue(item.extraReorderUnits() > 0);
         assertEquals("SAFE", item.marginStatus());
         assertEquals(new BigDecimal("10800000"), item.estimatedCampaignRevenue());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void usesActiveMlForecastWithoutDoubleCountingAndFallsBackForColdStartAndStale() throws Exception {
+        NamedParameterJdbcTemplate jdbc = mock(NamedParameterJdbcTemplate.class);
+        SalesCalendarService calendar = mock(SalesCalendarService.class);
+        DemandForecastService forecastService = mock(DemandForecastService.class);
+
+        when(jdbc.queryForObject(contains("earliest_order_at"), any(SqlParameterSource.class), eq(Timestamp.class)))
+                .thenReturn(Timestamp.from(Instant.parse("2026-10-01T05:00:00Z")));
+
+        when(jdbc.query(contains("FROM product_skus"), any(SqlParameterSource.class), any(RowMapper.class)))
+                .thenAnswer(inv -> {
+                    RowMapper<Object> rm = inv.getArgument(2);
+                    ResultSet r1 = mock(ResultSet.class);
+                    when(r1.getLong("id")).thenReturn(101L);
+                    when(r1.getString("sku_code")).thenReturn("ML-SKU-01");
+                    when(r1.getString("display_name")).thenReturn("Áo thun ML");
+                    when(r1.getBigDecimal("base_price")).thenReturn(new BigDecimal("200000"));
+                    when(r1.getInt("available")).thenReturn(20);
+                    when(r1.getInt("on_hand")).thenReturn(20);
+                    when(r1.getInt("reserved")).thenReturn(0);
+
+                    ResultSet r2 = mock(ResultSet.class);
+                    when(r2.getLong("id")).thenReturn(102L);
+                    when(r2.getString("sku_code")).thenReturn("COLD-SKU-02");
+                    when(r2.getString("display_name")).thenReturn("Áo mới cold-start");
+                    when(r2.getBigDecimal("base_price")).thenReturn(new BigDecimal("180000"));
+                    when(r2.getInt("available")).thenReturn(30);
+                    when(r2.getInt("on_hand")).thenReturn(30);
+                    when(r2.getInt("reserved")).thenReturn(0);
+                    return List.of(rm.mapRow(r1, 0), rm.mapRow(r2, 1));
+                });
+
+        when(jdbc.query(contains("unmapped_lines"), any(SqlParameterSource.class), any(RowMapper.class)))
+                .thenAnswer(inv -> {
+                    RowMapper<Object> rm = inv.getArgument(2);
+                    ResultSet rs = mock(ResultSet.class);
+                    when(rs.getLong("unmapped_lines")).thenReturn(0L);
+                    when(rs.getLong("unmapped_units")).thenReturn(0L);
+                    return List.of(rm.mapRow(rs, 0));
+                });
+
+        doAnswer(inv -> {
+            String sql = inv.getArgument(0, String.class);
+            RowCallbackHandler rch = inv.getArgument(2);
+            if (sql.contains("LOWER(o.platform::text) AS platform")) {
+                ResultSet r1 = mock(ResultSet.class);
+                when(r1.getLong("sku_id")).thenReturn(101L);
+                when(r1.getString("platform")).thenReturn("shopee");
+                when(r1.getLong("units")).thenReturn(14L); // deterministic = 2/day
+                rch.processRow(r1);
+
+                ResultSet r2 = mock(ResultSet.class);
+                when(r2.getLong("sku_id")).thenReturn(102L);
+                when(r2.getString("platform")).thenReturn("shopee");
+                when(r2.getLong("units")).thenReturn(14L); // deterministic = 2/day
+                rch.processRow(r2);
+            }
+            return null;
+        }).when(jdbc).query(anyString(), any(SqlParameterSource.class), any(RowCallbackHandler.class));
+
+        // Upcoming 12.12 event (+100%) to verify ML SKU does NOT double-count eventMultiplier
+        CalendarEventItem double12 = new CalendarEventItem(
+                "platform:2026-double-12", null, "2026-double-12", "platform",
+                "Ngày đôi 12.12", "BOTH", "Lịch sàn", null,
+                LocalDate.of(2026, 12, 10), LocalDate.of(2026, 12, 12),
+                null, new BigDecimal("100"), "ALL", List.of(), null, "JOIN", false, false
+        );
+        when(calendar.loadActiveEventsInRange(eq(1L), any(), any())).thenReturn(List.of(double12));
+        when(jdbc.update(contains("INSERT INTO ai_advisor_snapshots"), any(SqlParameterSource.class), any(KeyHolder.class), any()))
+                .thenAnswer(inv -> {
+                    KeyHolder kh = inv.getArgument(2);
+                    kh.getKeyList().add(Map.of("id", 88L));
+                    return 1;
+                });
+
+        // Build 7-day active ML forecast ONLY for SKU 101 (daily qty = 5 -> 7-day lead demand = 35, velocity = 5.0/day)
+        LocalDate start = LocalDate.of(2026, 12, 1);
+        List<DemandForecast> sku101Forecasts = java.util.stream.IntStream.range(0, 7)
+                .mapToObj(i -> {
+                    DemandForecast df = new DemandForecast();
+                    df.setTenantId(1L);
+                    df.setSkuId(101L);
+                    df.setModelVersionId(55L);
+                    df.setForecastDate(start.plusDays(i));
+                    df.setPredictedQuantity(5);
+                    return df;
+                })
+                .toList();
+
+        when(forecastService.loadActiveForecasts(eq(1L), eq(start), anyInt()))
+                .thenReturn(new ActiveForecastBundle(true, false, 55L, "hgb-v2026", FIXED_CLOCK.instant(),
+                        Map.of(101L, sku101Forecasts)));
+
+        InventoryAdvisorService service = new InventoryAdvisorService(jdbc, calendar, forecastService, objectMapper, FIXED_CLOCK);
+        AdvisorSnapshotResponse res = service.generateSnapshot(1L, 9L, new GenerateSnapshotRequest(7, true));
+
+        assertEquals(1, res.summary().mlCoveredSkuCount());
+        assertEquals("hgb-v2026", res.summary().activeForecastModelVersion());
+
+        var mlSku = res.products().stream().filter(p -> p.skuId().equals(101L)).findFirst().orElseThrow();
+        assertEquals("ML_ACTIVE", mlSku.forecastSource());
+        assertEquals("hgb-v2026", mlSku.forecastModelVersion());
+        assertEquals(35, mlSku.forecastLeadTimeDemand());
+        assertEquals(5.0, mlSku.effectiveVelocity());
+        assertEquals(1.0, mlSku.eventMultiplier()); // no double-counting!
+        assertEquals(4.0, mlSku.coverDays());       // 20 available / 5 per day = 4.0 days
+        assertEquals(50, mlSku.reorderPoint());     // 35 lead demand + ceil(5 * 3) safety = 50
+        assertEquals(30, mlSku.suggestedReorderQty());
+
+        var coldSku = res.products().stream().filter(p -> p.skuId().equals(102L)).findFirst().orElseThrow();
+        assertEquals("FALLBACK_COLD_START_SKU", coldSku.forecastSource());
+        assertNull(coldSku.forecastModelVersion());
+        assertTrue(coldSku.eventMultiplier() > 1.0); // fallback still uses calendar uplift
+
+        // Now verify stale model (>14d) falls back for every SKU
+        when(forecastService.loadActiveForecasts(eq(1L), eq(start), anyInt()))
+                .thenReturn(new ActiveForecastBundle(true, true, 55L, "hgb-old", FIXED_CLOCK.instant(), Map.of()));
+        AdvisorSnapshotResponse staleRes = service.generateSnapshot(1L, 9L, new GenerateSnapshotRequest(7, true));
+        assertEquals(0, staleRes.summary().mlCoveredSkuCount());
+        assertTrue(staleRes.products().stream().allMatch(p -> "FALLBACK_STALE_FORECAST".equals(p.forecastSource())));
     }
 }
