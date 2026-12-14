@@ -1,4 +1,4 @@
--- V42: Extend ai_model_versions with forecasting evaluation metrics, baseline comparison,
+-- V41: Extend ai_model_versions with forecasting evaluation metrics, baseline comparison,
 -- feature importance, and 14-day backtest summary JSON; add composite lookup index on demand_forecasts.
 
 ALTER TABLE ai_model_versions
