@@ -23,7 +23,17 @@ public class AiModelVersionResponse {
     private Long tenantId;
     private String modelType;
     private String versionNumber;
+    private String algorithm;
     private BigDecimal rmse;
+    private BigDecimal mae;
+    private BigDecimal wape;
+    private BigDecimal baselineRmse;
+    private BigDecimal baselineMae;
+    private BigDecimal baselineWape;
+    private Integer trainingRows;
+    private Integer skuCount;
+    private Integer historyDays;
+    private String rollbackReason;
     private String status;
     private Instant trainedAt;
     private Instant createdAt;
