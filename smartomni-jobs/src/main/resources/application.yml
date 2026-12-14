@@ -13,3 +13,5 @@ smartomni:
     integration-url: ${INTEGRATION_JOB_URL:http://localhost:8086/internal/jobs/sync-prices}
     inventory-url: ${INVENTORY_JOB_URL:http://localhost:8084/internal/jobs/publish-outbox}
     loyalty-url: ${LOYALTY_JOB_URL:http://localhost:8085/internal/jobs/award-loyalty-points}
+    ai-forecast-url: ${AI_FORECAST_JOB_URL:http://localhost:8087/internal/jobs/retrain-forecasts}
+    ai-forecast-cron: ${AI_FORECAST_JOB_CRON:0 0 2 ? * SUN}
