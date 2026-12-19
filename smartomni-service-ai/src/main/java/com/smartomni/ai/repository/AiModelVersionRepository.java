@@ -11,4 +11,5 @@ import java.util.Optional;
 public interface AiModelVersionRepository extends JpaRepository<AiModelVersion, Long>, JpaSpecificationExecutor<AiModelVersion> {
     List<AiModelVersion> findByTenantIdAndModelTypeOrderByTrainedAtDesc(Long tenantId, AiModelVersion.ModelType modelType);
     Optional<AiModelVersion> findByTenantIdAndModelTypeAndStatus(Long tenantId, AiModelVersion.ModelType modelType, AiModelVersion.ModelStatus status);
+    Optional<AiModelVersion> findFirstByTenantIdAndModelTypeOrderByTrainedAtDescIdDesc(Long tenantId, AiModelVersion.ModelType modelType);
 }

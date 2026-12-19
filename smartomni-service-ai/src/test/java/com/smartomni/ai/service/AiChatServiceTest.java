@@ -9,6 +9,8 @@ import com.smartomni.ai.dto.advisor.AdvisorSnapshotResponse.SkuAdvisorRecommenda
 import com.smartomni.ai.dto.advisor.SendChatMessageRequest;
 import com.smartomni.ai.dto.advisor.SendChatMessageResponse;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
+import com.smartomni.ai.dto.forecast.ForecastSummaryResponse;
+import com.smartomni.ai.dto.forecast.ForecastTrainResponse.FeatureImportanceItem;
 import com.smartomni.common.exception.ResourceNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -140,5 +142,52 @@ class AiChatServiceTest {
 
         AiChatService chatService = new AiChatService(jdbc, contextBuilder, gemini, advisor, objectMapper, FIXED_CLOCK);
         assertThrows(ResourceNotFoundException.class, () -> chatService.getConversation(2L, 9L, 500L));
+    }
+
+    @Test
+    void contextBuilderIncludesForecastSourceAndBusinessModelSummaryWithoutRawTechnicalNoise() {
+        InventoryAdvisorService advisor = mock(InventoryAdvisorService.class);
+        SalesInsightsService sales = mock(SalesInsightsService.class);
+        ShopHealthInsightsService health = mock(ShopHealthInsightsService.class);
+        SalesCalendarService calendar = mock(SalesCalendarService.class);
+        DemandForecastService forecastService = mock(DemandForecastService.class);
+
+        SkuAdvisorRecommendation mlSku = new SkuAdvisorRecommendation(
+                101L, "TND-001-L", "Áo thun Denim", new BigDecimal("250000"),
+                20, 25, 5, 42, 35, 28, 14,
+                6.0, 1.0, 5.0, 4.0, 7, 3, null, 15, 10,
+                new BigDecimal("120000"), "SYSTEM_DEFAULT", 50, 30, 30, -3.0, 20.0,
+                List.of(), "ML_ACTIVE", "hgb-20261215", 35
+        );
+        AdvisorSnapshotResponse snap = new AdvisorSnapshotResponse(
+                88L, 7, 7, Instant.parse("2026-11-30T02:00:00Z"), 90, false, false, null, true,
+                new AdvisorSummary(1, 1, 1, 30, new BigDecimal("3600000"), 0, 0, 0, 1, "hgb-20261215"),
+                List.of(), List.of(mlSku)
+        );
+        when(advisor.getLatestSnapshot(1L)).thenReturn(snap);
+        when(forecastService.getSummary(1L)).thenReturn(new ForecastSummaryResponse(
+                true, false, 14, 11L, "hgb-20261215", "HIST_GBDT_GLOBAL", "ACTIVE", Instant.parse("2026-11-30T01:00:00Z"),
+                new BigDecimal("1.4200"), new BigDecimal("0.9500"), new BigDecimal("18.5000"), new BigDecimal("81.5"),
+                new BigDecimal("2.1500"), new BigDecimal("1.5800"), new BigDecimal("28.9000"), new BigDecimal("34.0"),
+                5400, 62, 90,
+                List.of(
+                        new FeatureImportanceItem("rolling_mean_7", new BigDecimal("0.38")),
+                        new FeatureImportanceItem("is_double_day", new BigDecimal("0.22"))
+                ),
+                List.of(), null
+        ));
+
+        AiContextBuilder builder = new AiContextBuilder(advisor, sales, health, calendar, forecastService, objectMapper, FIXED_CLOCK);
+        AiContextBuilder.BuiltContext built = builder.build(1L, "Dự báo mã TND-001-L có đáng tin không?", "gemini-3.5-flash-lite");
+
+        String prompt = built.systemInstruction();
+        assertTrue(prompt.contains("demandForecastModel"));
+        assertTrue(prompt.contains("\"accuracyPct\":81.5"));
+        assertTrue(prompt.contains("\"errorReductionVsAvgPct\":34.0"));
+        assertTrue(prompt.contains("tốc độ bán gần đây"));
+        assertTrue(prompt.contains("các đợt sale đôi và chiến dịch sàn"));
+        assertTrue(prompt.contains("\"forecastSource\":\"ML_ACTIVE\""));
+        assertTrue(prompt.contains("\"forecastLeadTimeDemand\":35"));
+        assertTrue(prompt.contains("KHÔNG tự ý nêu các thông số kỹ thuật"));
     }
 }

@@ -71,5 +71,10 @@ services:
   integration-service:
     <<: *prod-jvm-heavy
 
+  ai-python:
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 1.0
+
   ai-service:
     <<: *prod-jvm-light

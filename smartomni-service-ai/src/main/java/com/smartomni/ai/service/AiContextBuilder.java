@@ -11,6 +11,8 @@ import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.ChannelMarginDetail;
 import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.MarginCheckRequest;
 import com.smartomni.ai.dto.advisor.MarginGuardrailResponse.SkuMarginCheckItem;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
+import com.smartomni.ai.dto.forecast.ForecastSummaryResponse;
+import com.smartomni.ai.dto.forecast.ForecastTrainResponse.FeatureImportanceItem;
 import com.smartomni.ai.dto.insights.OrderOutcomesResponse;
 import com.smartomni.ai.dto.insights.SalesInsightsResponse;
 import com.smartomni.ai.dto.insights.ShopHealthInsightsResponse;
@@ -48,6 +50,7 @@ public class AiContextBuilder {
     private final SalesInsightsService salesInsightsService;
     private final ShopHealthInsightsService shopHealthInsightsService;
     private final SalesCalendarService salesCalendarService;
+    private final DemandForecastService demandForecastService;
     private final MarketplacePromoInternalClient promoInternalClient;
     private final NamedParameterJdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
@@ -58,11 +61,12 @@ public class AiContextBuilder {
                             SalesInsightsService salesInsightsService,
                             ShopHealthInsightsService shopHealthInsightsService,
                             SalesCalendarService salesCalendarService,
+                            DemandForecastService demandForecastService,
                             MarketplacePromoInternalClient promoInternalClient,
                             NamedParameterJdbcTemplate jdbc,
                             ObjectMapper objectMapper) {
         this(inventoryAdvisorService, salesInsightsService, shopHealthInsightsService,
-                salesCalendarService, promoInternalClient, jdbc, objectMapper, Clock.systemUTC());
+                salesCalendarService, demandForecastService, promoInternalClient, jdbc, objectMapper, Clock.systemUTC());
     }
 
     AiContextBuilder(InventoryAdvisorService inventoryAdvisorService,
@@ -72,7 +76,18 @@ public class AiContextBuilder {
                      ObjectMapper objectMapper,
                      Clock clock) {
         this(inventoryAdvisorService, salesInsightsService, shopHealthInsightsService,
-                salesCalendarService, null, null, objectMapper, clock);
+                salesCalendarService, null, null, null, objectMapper, clock);
+    }
+
+    AiContextBuilder(InventoryAdvisorService inventoryAdvisorService,
+                     SalesInsightsService salesInsightsService,
+                     ShopHealthInsightsService shopHealthInsightsService,
+                     SalesCalendarService salesCalendarService,
+                     DemandForecastService demandForecastService,
+                     ObjectMapper objectMapper,
+                     Clock clock) {
+        this(inventoryAdvisorService, salesInsightsService, shopHealthInsightsService,
+                salesCalendarService, demandForecastService, null, null, objectMapper, clock);
     }
 
     AiContextBuilder(InventoryAdvisorService inventoryAdvisorService,
@@ -83,10 +98,24 @@ public class AiContextBuilder {
                      NamedParameterJdbcTemplate jdbc,
                      ObjectMapper objectMapper,
                      Clock clock) {
+        this(inventoryAdvisorService, salesInsightsService, shopHealthInsightsService,
+                salesCalendarService, null, promoInternalClient, jdbc, objectMapper, clock);
+    }
+
+    AiContextBuilder(InventoryAdvisorService inventoryAdvisorService,
+                     SalesInsightsService salesInsightsService,
+                     ShopHealthInsightsService shopHealthInsightsService,
+                     SalesCalendarService salesCalendarService,
+                     DemandForecastService demandForecastService,
+                     MarketplacePromoInternalClient promoInternalClient,
+                     NamedParameterJdbcTemplate jdbc,
+                     ObjectMapper objectMapper,
+                     Clock clock) {
         this.inventoryAdvisorService = inventoryAdvisorService;
         this.salesInsightsService = salesInsightsService;
         this.shopHealthInsightsService = shopHealthInsightsService;
         this.salesCalendarService = salesCalendarService;
+        this.demandForecastService = demandForecastService;
         this.promoInternalClient = promoInternalClient;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
@@ -138,6 +167,27 @@ public class AiContextBuilder {
             pack.put("inventoryAdvisorSnapshot", snapBlock);
         } else {
             pack.put("inventoryAdvisorSnapshot", "NONE_CREATED_YET");
+        }
+
+        // 1b. Demand Forecasting ML model quality (read-only; business-first exposure)
+        if (demandForecastService != null) {
+            ForecastSummaryResponse fcSummary = safeCall(() -> demandForecastService.getSummary(tenantId), null);
+            if (fcSummary != null && fcSummary.hasActiveModel()) {
+                Map<String, Object> fcBlock = new LinkedHashMap<>();
+                fcBlock.put("stale", fcSummary.stale());
+                if (fcSummary.accuracyPct() != null) fcBlock.put("accuracyPct", fcSummary.accuracyPct());
+                if (fcSummary.rmseImprovementPct() != null) fcBlock.put("errorReductionVsAvgPct", fcSummary.rmseImprovementPct());
+                if (fcSummary.skuCount() != null) fcBlock.put("coveredSkus", fcSummary.skuCount());
+                if (fcSummary.historyDays() != null) fcBlock.put("historyDays", fcSummary.historyDays());
+                if (fcSummary.featureImportance() != null && !fcSummary.featureImportance().isEmpty()) {
+                    fcBlock.put("topDrivers", fcSummary.featureImportance().stream()
+                            .limit(3)
+                            .map(AiContextBuilder::toBusinessDriverLabel)
+                            .distinct()
+                            .toList());
+                }
+                pack.put("demandForecastModel", fcBlock);
+            }
         }
 
         // 2. Sales & deductions (7 days)
@@ -330,6 +380,12 @@ public class AiContextBuilder {
             if (p.appliedEventNames() != null && !p.appliedEventNames().isEmpty()) {
                 m.put("appliedEvents", p.appliedEventNames());
             }
+            if (p.forecastSource() != null) {
+                m.put("forecastSource", p.forecastSource());
+            }
+            if (p.forecastLeadTimeDemand() != null) {
+                m.put("forecastLeadTimeDemand", p.forecastLeadTimeDemand());
+            }
             SkuMarginCheckItem margin = marginBySkuId != null ? marginBySkuId.get(p.skuId()) : null;
             if (margin != null) {
                 if (margin.costPrice() != null) m.put("costPriceVnd", margin.costPrice());
@@ -447,6 +503,7 @@ public class AiContextBuilder {
                 11. Không bao giờ khẳng định một sự kiện trên Lịch sale SmartOmni đã được đăng ký tự động trên Shopee Seller Center hoặc TikTok Shop Seller Center.
                 12. Nếu chưa có bản phân tích nào (NONE_CREATED_YET), hãy gợi ý chủ shop nhấn "Tạo phân tích" trước để có dữ liệu SKU đầy đủ.
                 13. Khi tư vấn có nên chạy sale hoặc giảm giá bao nhiêu %, hãy luôn phân tích RIÊNG giữa Shopee và TikTok Shop nếu hai sàn có giá bán, phí sàn hoặc mức giảm an toàn tối đa khác nhau; nếu SKU chưa có giá vốn, nhắc nhẹ chủ shop có thể nhập trực tiếp trong mục "Lợi nhuận & Định giá Sale".
+                14. DỰ BÁO AI & MÃ MỚI (FALLBACK): Khi tư vấn nhập hàng, ưu tiên ngôn ngữ kinh doanh tự nhiên (nhu cầu dự kiến trong thời gian chờ hàng, tồn kho hiện có, số ngày đủ bán); KHÔNG tự ý nêu các thông số kỹ thuật hay chỉ số sai số của mô hình khi chủ shop không hỏi. Nếu sản phẩm đang dùng ước tính dự phòng vì chưa đủ lịch sử bán (FALLBACK_COLD_START_SKU) hoặc dữ liệu dự báo đã cũ (FALLBACK_STALE_FORECAST), hãy nhắc nhẹ bằng tiếng Việt tự nhiên rằng mức gợi ý đang tính theo tốc độ bán gần đây nên cần theo dõi thêm. CHỈ khi chủ shop hỏi trực tiếp về độ tin cậy, độ chính xác hoặc cơ sở của dự báo thì mới trích dẫn tỷ lệ chính xác, mức cải thiện so với cách tính trung bình cũ và các yếu tố bán hàng ảnh hưởng chính từ dữ liệu.
 
                 MERCHANT_CONTEXT_PACK:
                 """ + contextJson;
@@ -500,6 +557,19 @@ public class AiContextBuilder {
         } catch (Exception ex) {
             return null;
         }
+    }
+
+    private static String toBusinessDriverLabel(FeatureImportanceItem item) {
+        if (item == null || item.feature() == null) return "xu hướng bán hàng";
+        return switch (item.feature()) {
+            case "rolling_mean_7", "rolling_mean_14", "rolling_mean_28" -> "tốc độ bán gần đây";
+            case "lag_1", "lag_7", "lag_14" -> "nhịp bán theo ngày và theo tuần";
+            case "is_double_day", "is_campaign_day", "days_to_next_campaign" -> "các đợt sale đôi và chiến dịch sàn";
+            case "day_of_week", "is_weekend" -> "chênh lệch ngày thường và cuối tuần";
+            case "is_payday", "day_of_month" -> "kỳ nhận lương hàng tháng";
+            case "month", "week_of_year", "sin_doy", "cos_doy", "lag_365" -> "mùa vụ theo năm";
+            default -> "đặc thù từng mã sản phẩm";
+        };
     }
 
     private <T> T safeCall(java.util.function.Supplier<T> supplier, T fallback) {

@@ -18,6 +18,8 @@ import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse;
 import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse.WhatIfSimulationRequest;
 import com.smartomni.ai.dto.advisor.WhatIfSimulationResponse.WhatIfSkuOutcome;
 import com.smartomni.ai.dto.calendar.CalendarMonthResponse.CalendarEventItem;
+import com.smartomni.ai.entity.DemandForecast;
+import com.smartomni.ai.service.DemandForecastService.ActiveForecastBundle;
 import com.smartomni.common.exception.BusinessException;
 import com.smartomni.common.exception.ResourceNotFoundException;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -67,22 +69,33 @@ public class InventoryAdvisorService {
 
     private final NamedParameterJdbcTemplate jdbc;
     private final SalesCalendarService salesCalendarService;
+    private final DemandForecastService demandForecastService;
     private final ObjectMapper objectMapper;
     private final Clock clock;
 
     @Autowired
     public InventoryAdvisorService(NamedParameterJdbcTemplate jdbc,
                                    SalesCalendarService salesCalendarService,
+                                   DemandForecastService demandForecastService,
                                    ObjectMapper objectMapper) {
-        this(jdbc, salesCalendarService, objectMapper, Clock.systemUTC());
+        this(jdbc, salesCalendarService, demandForecastService, objectMapper, Clock.systemUTC());
     }
 
     InventoryAdvisorService(NamedParameterJdbcTemplate jdbc,
                             SalesCalendarService salesCalendarService,
                             ObjectMapper objectMapper,
                             Clock clock) {
+        this(jdbc, salesCalendarService, null, objectMapper, clock);
+    }
+
+    InventoryAdvisorService(NamedParameterJdbcTemplate jdbc,
+                            SalesCalendarService salesCalendarService,
+                            DemandForecastService demandForecastService,
+                            ObjectMapper objectMapper,
+                            Clock clock) {
         this.jdbc = jdbc;
         this.salesCalendarService = salesCalendarService;
+        this.demandForecastService = demandForecastService;
         this.objectMapper = objectMapper;
         this.clock = clock;
     }
@@ -203,9 +216,13 @@ public class InventoryAdvisorService {
             ));
         }
 
+        ActiveForecastBundle forecastBundle = loadActiveForecastBundleSafely(
+                tenantId, todayVn.plusDays(1), Math.max(60, maxLeadTime));
+
         List<SkuAdvisorRecommendation> recommendations = new ArrayList<>(activeSkus.size());
         int warningCount = 0;
         int urgentCount = 0;
+        int mlCoveredSkuCount = 0;
         long totalSuggestedUnits = 0L;
         BigDecimal estimatedReorderCost = BigDecimal.ZERO;
 
@@ -216,15 +233,50 @@ public class InventoryAdvisorService {
             long prevUnits = previousUnitsBySku.getOrDefault(sku.skuId(), 0L);
 
             double baselineVelocity = st.totalUnits() / (double) effectiveDays;
-            UpliftCalculation upliftCalc = computeSkuEventMultiplier(sku.skuId(), todayVn, cfg.leadTimeDays(), resolvedUpcoming);
-            double eventMultiplier = includeCalendarUplift ? upliftCalc.multiplier() : 1.0;
-            double effectiveVelocity = baselineVelocity * eventMultiplier;
+            List<DemandForecast> skuForecasts = forecastBundle.forecastsBySku()
+                    .getOrDefault(sku.skuId(), List.of());
 
-            int resolvedSafetyUnits = cfg.safetyStockUnits() != null
-                    ? cfg.safetyStockUnits()
-                    : (int) Math.ceil(effectiveVelocity * cfg.safetyStockDays());
-            Double coverDays = effectiveVelocity > 0.0 ? round2(sku.available() / effectiveVelocity) : null;
-            int reorderPoint = (int) Math.ceil(effectiveVelocity * cfg.leadTimeDays() + resolvedSafetyUnits);
+            Integer mlLeadTimeDemand = resolveMlLeadTimeDemand(
+                    forecastBundle, skuForecasts, todayVn.plusDays(1), cfg.leadTimeDays());
+
+            double eventMultiplier;
+            double effectiveVelocity;
+            Double coverDays;
+            int resolvedSafetyUnits;
+            int reorderPoint;
+            List<String> appliedEventNames;
+            String forecastSource;
+            String forecastModelVersion;
+
+            if (mlLeadTimeDemand != null) {
+                mlCoveredSkuCount++;
+                forecastSource = "ML_ACTIVE";
+                forecastModelVersion = forecastBundle.versionNumber();
+                eventMultiplier = 1.0; // Recurring calendar/double-day effects are already learned by ML
+                effectiveVelocity = cfg.leadTimeDays() > 0
+                        ? mlLeadTimeDemand / (double) cfg.leadTimeDays()
+                        : 0.0;
+                resolvedSafetyUnits = cfg.safetyStockUnits() != null
+                        ? cfg.safetyStockUnits()
+                        : (int) Math.ceil(effectiveVelocity * cfg.safetyStockDays());
+                coverDays = computeCumulativeCoverDays(sku.available(), skuForecasts, effectiveVelocity);
+                reorderPoint = (int) Math.ceil(mlLeadTimeDemand + resolvedSafetyUnits);
+                appliedEventNames = List.of();
+            } else {
+                forecastSource = resolveFallbackSource(forecastBundle);
+                forecastModelVersion = null;
+                UpliftCalculation upliftCalc = computeSkuEventMultiplier(
+                        sku.skuId(), todayVn, cfg.leadTimeDays(), resolvedUpcoming);
+                eventMultiplier = includeCalendarUplift ? upliftCalc.multiplier() : 1.0;
+                effectiveVelocity = baselineVelocity * eventMultiplier;
+                resolvedSafetyUnits = cfg.safetyStockUnits() != null
+                        ? cfg.safetyStockUnits()
+                        : (int) Math.ceil(effectiveVelocity * cfg.safetyStockDays());
+                coverDays = effectiveVelocity > 0.0 ? round2(sku.available() / effectiveVelocity) : null;
+                reorderPoint = (int) Math.ceil(effectiveVelocity * cfg.leadTimeDays() + resolvedSafetyUnits);
+                appliedEventNames = includeCalendarUplift ? upliftCalc.eventNames() : List.of();
+            }
+
             int shortage = Math.max(0, reorderPoint - sku.available());
             int suggestedReorderQty = shortage > 0
                     ? (int) (Math.ceil(shortage / (double) cfg.moq()) * cfg.moq())
@@ -274,7 +326,10 @@ public class InventoryAdvisorService {
                     suggestedReorderQty,
                     daysPastLeadTime,
                     trendPct,
-                    includeCalendarUplift ? upliftCalc.eventNames() : List.of()
+                    appliedEventNames,
+                    forecastSource,
+                    forecastModelVersion,
+                    mlLeadTimeDemand
             ));
         }
 
@@ -292,7 +347,9 @@ public class InventoryAdvisorService {
                 estimatedReorderCost.setScale(0, RoundingMode.HALF_UP),
                 unmapped.lines(),
                 unmapped.units(),
-                upcomingSummaries.size()
+                upcomingSummaries.size(),
+                mlCoveredSkuCount,
+                (forecastBundle.hasActiveModel() && !forecastBundle.stale()) ? forecastBundle.versionNumber() : null
         );
 
         PersistedSummaryPayload summaryPayload = new PersistedSummaryPayload(
@@ -1413,6 +1470,90 @@ public class InventoryAdvisorService {
 
     private static double round2(double v) {
         return Math.round(v * 100.0) / 100.0;
+    }
+
+    private ActiveForecastBundle loadActiveForecastBundleSafely(Long tenantId, LocalDate fromDate, int horizonDays) {
+        if (demandForecastService == null) {
+            return ActiveForecastBundle.empty();
+        }
+        try {
+            ActiveForecastBundle bundle = demandForecastService.loadActiveForecasts(tenantId, fromDate, horizonDays);
+            return bundle != null ? bundle : ActiveForecastBundle.empty();
+        } catch (Exception ex) {
+            return ActiveForecastBundle.empty();
+        }
+    }
+
+    private static Integer resolveMlLeadTimeDemand(ActiveForecastBundle bundle,
+                                                   List<DemandForecast> skuForecasts,
+                                                   LocalDate startDate,
+                                                   int leadTimeDays) {
+        if (bundle == null || !bundle.hasActiveModel() || bundle.stale() || skuForecasts == null || skuForecasts.isEmpty()) {
+            return null;
+        }
+        if (leadTimeDays <= 0) {
+            return 0;
+        }
+        LocalDate endDate = startDate.plusDays(leadTimeDays - 1L);
+        int matchedDays = 0;
+        int sum = 0;
+        for (DemandForecast df : skuForecasts) {
+            LocalDate d = df.getForecastDate();
+            if (d == null || d.isBefore(startDate) || d.isAfter(endDate)) {
+                continue;
+            }
+            matchedDays++;
+            sum += Math.max(0, df.getPredictedQuantity() != null ? df.getPredictedQuantity() : 0);
+        }
+        return matchedDays >= leadTimeDays ? sum : null;
+    }
+
+    private static String resolveFallbackSource(ActiveForecastBundle bundle) {
+        if (bundle == null || !bundle.hasActiveModel()) {
+            return "FALLBACK_NO_ACTIVE_MODEL";
+        }
+        if (bundle.stale()) {
+            return "FALLBACK_STALE_FORECAST";
+        }
+        return "FALLBACK_COLD_START_SKU";
+    }
+
+    private static Double computeCumulativeCoverDays(int available,
+                                                     List<DemandForecast> skuForecasts,
+                                                     double fallbackDailyVelocity) {
+        if (available <= 0) {
+            return (fallbackDailyVelocity > 0.0 || hasAnyPositiveDemand(skuForecasts)) ? 0.0 : null;
+        }
+        double remaining = available;
+        double days = 0.0;
+        double totalPredicted = 0.0;
+        int count = 0;
+        for (DemandForecast df : skuForecasts) {
+            double dayQty = Math.max(0, df.getPredictedQuantity() != null ? df.getPredictedQuantity() : 0);
+            totalPredicted += dayQty;
+            count++;
+            if (dayQty > 0.0 && remaining <= dayQty) {
+                return round2(days + (remaining / dayQty));
+            }
+            remaining -= dayQty;
+            days += 1.0;
+        }
+        double avgTailVelocity = count > 0 ? (totalPredicted / count) : fallbackDailyVelocity;
+        double tailRate = avgTailVelocity > 0.0 ? avgTailVelocity : fallbackDailyVelocity;
+        if (tailRate <= 0.0) {
+            return null;
+        }
+        return round2(days + (remaining / tailRate));
+    }
+
+    private static boolean hasAnyPositiveDemand(List<DemandForecast> skuForecasts) {
+        if (skuForecasts == null) return false;
+        for (DemandForecast df : skuForecasts) {
+            if (df.getPredictedQuantity() != null && df.getPredictedQuantity() > 0) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static double round4(double v) {
