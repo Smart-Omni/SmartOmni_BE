@@ -1,5 +1,7 @@
 package com.smartomni.ai.client;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.smartomni.ai.dto.RecommendationResultDto;
 import com.smartomni.ai.dto.forecast.ForecastTrainRequest;
 import com.smartomni.ai.dto.forecast.ForecastTrainResponse;
@@ -9,7 +11,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
+import org.springframework.http.codec.json.Jackson2JsonDecoder;
+import org.springframework.http.codec.json.Jackson2JsonEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.ExchangeStrategies;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -34,13 +39,22 @@ public class PythonAiServiceClient {
     private final WebClient webClient;
 
     @Autowired
-    public PythonAiServiceClient(@Value("${smartomni.ai-python-service.base-url}") String baseUrl) {
+    public PythonAiServiceClient(
+            @Value("${smartomni.ai-python-service.base-url}") String baseUrl,
+            ObjectMapper objectMapper) {
+        ObjectMapper isoMapper = objectMapper.copy()
+                .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+
         HttpClient httpClient = HttpClient.create()
                 .option(ChannelOption.CONNECT_TIMEOUT_MILLIS, CONNECT_TIMEOUT_MS)
                 .responseTimeout(RESPONSE_TIMEOUT);
 
         ExchangeStrategies strategies = ExchangeStrategies.builder()
-                .codecs(cfg -> cfg.defaultCodecs().maxInMemorySize(MAX_BUFFER_BYTES))
+                .codecs(cfg -> {
+                    cfg.defaultCodecs().maxInMemorySize(MAX_BUFFER_BYTES);
+                    cfg.defaultCodecs().jackson2JsonEncoder(new Jackson2JsonEncoder(isoMapper, MediaType.APPLICATION_JSON));
+                    cfg.defaultCodecs().jackson2JsonDecoder(new Jackson2JsonDecoder(isoMapper, MediaType.APPLICATION_JSON));
+                })
                 .build();
 
         this.webClient = WebClient.builder()
