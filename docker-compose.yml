@@ -116,6 +116,8 @@ services:
         condition: service_started
       integration-service:
         condition: service_started
+      ai-service:
+        condition: service_started
     environment:
       INTERNAL_JOB_TOKEN: ${INTERNAL_JOB_TOKEN:?Set INTERNAL_JOB_TOKEN in .env}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/smartomni
@@ -125,6 +127,7 @@ services:
       INTEGRATION_JOB_URL: http://integration-service:8086/internal/jobs/sync-prices
       INVENTORY_JOB_URL: http://inventory-service:8084/internal/jobs/publish-outbox
       LOYALTY_JOB_URL: http://order-service:8085/internal/jobs/award-loyalty-points
+      AI_FORECAST_JOB_URL: http://ai-service:8087/internal/jobs/retrain-forecasts
     networks:
       - smartomni-net
 
@@ -274,6 +277,26 @@ services:
     networks:
       - smartomni-net
 
+  ai-python:
+    build:
+      context: ./smartomni-ai-python
+      dockerfile: Dockerfile
+    container_name: smartomni-ai-python
+    restart: unless-stopped
+    expose: ["8000"]
+    environment:
+      ARTIFACTS_DIR: /app/artifacts
+    volumes:
+      - ai_models:/app/artifacts
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - smartomni-net
+
   ai-service:
     build:
       context: .
@@ -289,7 +312,8 @@ services:
     environment:
       <<: *database-environment
       SPRING_DATA_REDIS_HOST: redis
-      PYTHON_AI_BASE_URL: ${PYTHON_AI_BASE_URL:-http://host.docker.internal:8000}
+      PYTHON_AI_BASE_URL: ${PYTHON_AI_BASE_URL:-http://ai-python:8000}
+      SMARTOMNI_JOBS_TOKEN: ${INTERNAL_JOB_TOKEN:?Set INTERNAL_JOB_TOKEN in .env}
       SMARTOMNI_SERVICES_INTEGRATION_URL: http://integration-service:8086
       SMARTOMNI_SERVICES_CATALOG_URL: http://catalog-service:8083
       SMARTOMNI_SERVICES_TENANT_URL: http://tenant-service:8082
@@ -310,3 +334,4 @@ networks:
 
 volumes:
   pgdata:
+  ai_models:

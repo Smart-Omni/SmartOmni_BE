@@ -1,7 +1,8 @@
 package com.smartomni.jobs;
 
-import org.quartz.JobBuilder;
+import org.quartz.CronScheduleBuilder;
 import org.quartz.DateBuilder;
+import org.quartz.JobBuilder;
 import org.quartz.JobDetail;
 import org.quartz.SimpleScheduleBuilder;
 import org.quartz.Trigger;
@@ -9,6 +10,8 @@ import org.quartz.TriggerBuilder;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+
+import java.util.TimeZone;
 
 @Configuration
 public class JobScheduleConfiguration {
@@ -40,6 +43,24 @@ public class JobScheduleConfiguration {
     @Bean
     Trigger publishOutboxTrigger(JobDetail publishOutboxJob) {
         return trigger("publish-outbox", publishOutboxJob, 30);
+    }
+
+    @Bean
+    JobDetail retrainForecastsJob(@Value("${smartomni.jobs.ai-forecast-url}") String url) {
+        return job("retrain-forecasts", url);
+    }
+
+    @Bean
+    Trigger retrainForecastsTrigger(
+            JobDetail retrainForecastsJob,
+            @Value("${smartomni.jobs.ai-forecast-cron:0 0 2 ? * SUN}") String cronExpression) {
+        return TriggerBuilder.newTrigger()
+                .withIdentity("retrain-forecasts-trigger")
+                .forJob(retrainForecastsJob)
+                .withSchedule(CronScheduleBuilder.cronSchedule(cronExpression)
+                        .inTimeZone(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"))
+                        .withMisfireHandlingInstructionDoNothing())
+                .build();
     }
 
     private JobDetail job(String name, String url) {

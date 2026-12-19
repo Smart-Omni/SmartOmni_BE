@@ -1028,4 +1028,48 @@ class DatabaseMigrationTest {
             app.rollback();
         }
     }
+
+    @Test
+    void v41ExtendsAiModelVersionsAndEnforcesTenantRlsOnForecasts() throws Exception {
+        String url = newDatabase();
+        Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
+                .defaultSchema("public").target("40").load().migrate();
+        assertEquals(1, Flyway.configure().dataSource(url, "smartomni_migrator", TEST_PASSWORD)
+                .defaultSchema("public").target("41").load().migrate().migrationsExecuted);
+
+        try (Connection admin = connect(url, "postgres")) {
+            execute(admin, Files.readString(Path.of("..", "scripts", "db", "verify-schema.sql")));
+            assertEquals(1, count(admin,
+                    "SELECT count(*) FROM pg_indexes WHERE schemaname = 'public' "
+                            + "AND indexname = 'idx_demand_forecasts_tenant_version_sku_date'"));
+            execute(admin, "INSERT INTO tenants(name,subdomain) VALUES ('Shop A','shop-ai-a'),('Shop B','shop-ai-b')");
+            execute(admin, "INSERT INTO products(tenant_id,name) VALUES (1,'Áo A'),(2,'Áo B')");
+            execute(admin, "INSERT INTO product_skus(tenant_id,product_id,sku_code,base_price) VALUES (1,1,'SKU-A1',200000),(2,2,'SKU-B1',220000)");
+            execute(admin, "INSERT INTO ai_model_versions(tenant_id,model_type,version_number,algorithm,rmse,mae,wape,"
+                    + "baseline_rmse,baseline_mae,baseline_wape,training_rows,sku_count,history_days,rollback_reason,"
+                    + "feature_importance_json,backtest_summary_json,status) VALUES "
+                    + "(1,'demand_forecasting','hgb-v1','HIST_GBDT_GLOBAL',1.4200,0.9500,18.5000,2.1500,1.5800,28.9000,"
+                    + "5400,62,90,NULL,'[{\"feature\":\"rolling_mean_7\",\"importance\":0.42}]'::jsonb,"
+                    + "'[{\"date\":\"2026-12-01\",\"actual\":40,\"predicted\":38,\"baseline\":30}]'::jsonb,'active'),"
+                    + "(2,'demand_forecasting','hgb-v1','HIST_GBDT_GLOBAL',2.4000,1.7500,31.2000,2.1500,1.5800,28.9000,"
+                    + "1200,15,45,'WORSE_THAN_BASELINE','[]'::jsonb,'[]'::jsonb,'rolled_back')");
+            execute(admin, "INSERT INTO demand_forecasts(tenant_id,sku_id,model_version_id,forecast_date,predicted_quantity,recommended_reorder_qty) "
+                    + "VALUES (1,1,1,'2026-12-16',5,15),(2,2,2,'2026-12-16',3,10)");
+        }
+
+        try (Connection app = connect(url, "smartomni_app")) {
+            app.setAutoCommit(false);
+            RlsSession.set(app, "app.tenant_id", "1");
+            RlsSession.set(app, "app.user_role", "tenant_admin");
+            assertEquals(1, count(app, "SELECT count(*) FROM ai_model_versions"));
+            assertEquals("HIST_GBDT_GLOBAL", string(app, "SELECT algorithm FROM ai_model_versions WHERE id = 1"));
+            assertEquals("18.5000", string(app, "SELECT wape::text FROM ai_model_versions WHERE id = 1"));
+            assertEquals(1, count(app, "SELECT count(*) FROM demand_forecasts"));
+            assertEquals(0, count(app, "SELECT count(*) FROM demand_forecasts WHERE tenant_id = 2"));
+            assertThrows(Exception.class, () -> execute(app,
+                    "INSERT INTO demand_forecasts(tenant_id,sku_id,model_version_id,forecast_date,predicted_quantity,recommended_reorder_qty) "
+                            + "VALUES (2,2,2,'2026-12-17',4,10)"));
+            app.rollback();
+        }
+    }
 }
