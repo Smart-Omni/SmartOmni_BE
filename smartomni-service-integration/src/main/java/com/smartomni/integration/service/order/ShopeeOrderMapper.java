@@ -8,6 +8,7 @@ import com.smartomni.integration.service.catalog.CatalogMappingStore;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -28,6 +29,7 @@ public class ShopeeOrderMapper {
      * Converts a Shopee order detail into the shared order message ({@link WebhookOrderPayload}, snake_case).
      * The status is the RAW Shopee status: mapping happens only in order-service ({@code ShopeeOrderStatusMapper}).
      */
+    @Transactional(readOnly = true)
     public WebhookOrderPayload toPayload(Long tenantId, Long connectionId, ShopeeOrderDetail order) {
         String customerName = null;
         String customerPhone = null;
@@ -44,7 +46,10 @@ public class ShopeeOrderMapper {
 
         List<WebhookOrderPayload.OrderItemPayload> itemPayloads = new ArrayList<>();
         boolean unmappedSku = false;
-        if (order.items() != null) {
+        if (order.items() != null && !order.items().isEmpty()) {
+            if (tenantId != null) {
+                store.applyRlsContext(tenantId, "tenant_admin");
+            }
             for (OrderItemDetail item : order.items()) {
                 Long resolvedSkuId = resolveSkuId(connectionId, item);
                 if (resolvedSkuId == null) {
