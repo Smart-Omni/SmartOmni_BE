@@ -1,6 +1,7 @@
 package com.smartomni.integration.service.order;
 
 import com.smartomni.common.exception.BusinessException;
+import com.smartomni.common.tenant.TenantContext;
 import com.smartomni.integration.client.shopee.ShopeeOrderClient;
 import com.smartomni.integration.client.shopee.ShopeeOrderClient.OrderListResult;
 import com.smartomni.integration.client.shopee.ShopeeOrderClient.OrderSummary;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Service;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 
 /**
  * Service to orchestrate order synchronization and lifecycle transitions with Shopee Open API v2.
@@ -84,6 +86,7 @@ public class ShopeeOrderSyncService {
                 connection.getTenantId(), orderStatus, timeFrom, timeTo);
 
         List<WebhookOrderPayload> synced = new ArrayList<>();
+        List<OrderFinanceTarget> financeTargets = new ArrayList<>();
         java.util.Set<String> seenCursors = new java.util.HashSet<>();
         String cursor = null;
         final int maxPages = 20;
@@ -107,7 +110,7 @@ public class ShopeeOrderSyncService {
                     WebhookOrderPayload payload = orderMapper.toPayload(connection.getTenantId(), connection.getId(), detail);
                     publishOrderToQueue(payload);
                     if (financeSyncService != null) {
-                        financeSyncService.syncShopeeOrderFinance(connection, detail.orderSn(), detail.orderStatus());
+                        financeTargets.add(new OrderFinanceTarget(detail.orderSn(), detail.orderStatus()));
                     }
                     synced.add(payload);
                 } catch (Exception ex) {
@@ -122,22 +125,48 @@ public class ShopeeOrderSyncService {
             cursor = next;
         }
 
-        if (returnSyncService != null) {
-            if (!synced.isEmpty() && returnSettleDelayMs > 0) {
-                try {
-                    Thread.sleep(returnSettleDelayMs);
-                } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-            try {
-                returnSyncService.syncReturnsBatch(connection);
-            } catch (Exception ex) {
-                log.warn("Shopee return batch backfill failed for connection {}: {}", connection.getId(), ex.getMessage());
-            }
+        if ((financeSyncService != null && !financeTargets.isEmpty()) || returnSyncService != null) {
+            Long tenantId = connection.getTenantId();
+            String role = TenantContext.getCurrentRole() != null ? TenantContext.getCurrentRole() : "TENANT_ADMIN";
+            boolean hasSynced = !synced.isEmpty();
+            CompletableFuture.runAsync(() -> runPostBatchSyncTasks(connection, tenantId, role, financeTargets, hasSynced));
         }
 
         return synced;
+    }
+
+    private record OrderFinanceTarget(String orderSn, String orderStatus) {}
+
+    private void runPostBatchSyncTasks(MarketplaceConnection connection,
+                                       Long tenantId,
+                                       String role,
+                                       List<OrderFinanceTarget> financeTargets,
+                                       boolean hasSynced) {
+        try (var ignored = TenantContext.openScope(tenantId, role, null)) {
+            if (financeSyncService != null && !financeTargets.isEmpty()) {
+                for (OrderFinanceTarget target : financeTargets) {
+                    try {
+                        financeSyncService.syncShopeeOrderFinance(connection, target.orderSn(), target.orderStatus());
+                    } catch (Exception ex) {
+                        log.warn("Async Shopee finance sync failed for order {}: {}", target.orderSn(), ex.getMessage());
+                    }
+                }
+            }
+            if (returnSyncService != null) {
+                if (hasSynced && returnSettleDelayMs > 0) {
+                    try {
+                        Thread.sleep(returnSettleDelayMs);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                try {
+                    returnSyncService.syncReturnsBatch(connection);
+                } catch (Exception ex) {
+                    log.warn("Shopee return batch backfill failed for connection {}: {}", connection.getId(), ex.getMessage());
+                }
+            }
+        }
     }
 
     /**
