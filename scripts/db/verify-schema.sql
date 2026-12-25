@@ -289,7 +289,7 @@ BEGIN
     ('demand_forecasts','sku_id','bigint',false),
     ('demand_forecasts','model_version_id','bigint',false),
     ('demand_forecasts','forecast_date','date',false),
-    ('demand_forecasts','predicted_quantity','integer',false),
+    ('demand_forecasts','predicted_quantity','numeric(12,4)',false),
     ('demand_forecasts','recommended_reorder_qty','integer',false),
     ('demand_forecasts','created_at','timestamp with time zone',false),
     ('sales_outlier_exclusions','updated_at','timestamp with time zone',false),
