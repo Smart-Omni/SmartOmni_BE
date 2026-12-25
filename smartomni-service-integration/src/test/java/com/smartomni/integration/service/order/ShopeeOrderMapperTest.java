@@ -73,6 +73,7 @@ class ShopeeOrderMapperTest {
         assertEquals("WM-BLK", itemPayload.getSellerSku());
         assertEquals(2, itemPayload.getQuantity());
         assertEquals(new BigDecimal("225000"), itemPayload.getUnitPrice());
+        verify(store).applyRlsContext(1L, "tenant_admin");
     }
 
     @Test
