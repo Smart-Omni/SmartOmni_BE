@@ -3,6 +3,7 @@ package com.smartomni.ai.dto;
 import lombok.Getter;
 import lombok.Setter;
 
+import java.math.BigDecimal;
 import java.time.LocalDate;
 
 @Getter
@@ -10,8 +11,8 @@ import java.time.LocalDate;
 public class ForecastResultDto {
     private Long skuId;
     private LocalDate forecastDate;
-    private Integer predictedQuantity;
+    private BigDecimal predictedQuantity;
     private Integer recommendedReorderQty;
-    private java.math.BigDecimal rmse;
+    private BigDecimal rmse;
     private String modelVersion;
 }

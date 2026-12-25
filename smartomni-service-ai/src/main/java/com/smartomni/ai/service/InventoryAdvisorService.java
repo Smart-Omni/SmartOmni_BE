@@ -236,7 +236,7 @@ public class InventoryAdvisorService {
             List<DemandForecast> skuForecasts = forecastBundle.forecastsBySku()
                     .getOrDefault(sku.skuId(), List.of());
 
-            Integer mlLeadTimeDemand = resolveMlLeadTimeDemand(
+            Double mlLeadTimeDemand = resolveMlLeadTimeDemand(
                     forecastBundle, skuForecasts, todayVn.plusDays(1), cfg.leadTimeDays());
 
             double eventMultiplier;
@@ -329,7 +329,7 @@ public class InventoryAdvisorService {
                     appliedEventNames,
                     forecastSource,
                     forecastModelVersion,
-                    mlLeadTimeDemand
+                    mlLeadTimeDemand != null ? (int) Math.ceil(mlLeadTimeDemand) : null
             ));
         }
 
@@ -1484,26 +1484,27 @@ public class InventoryAdvisorService {
         }
     }
 
-    private static Integer resolveMlLeadTimeDemand(ActiveForecastBundle bundle,
-                                                   List<DemandForecast> skuForecasts,
-                                                   LocalDate startDate,
-                                                   int leadTimeDays) {
+    private static Double resolveMlLeadTimeDemand(ActiveForecastBundle bundle,
+                                                  List<DemandForecast> skuForecasts,
+                                                  LocalDate startDate,
+                                                  int leadTimeDays) {
         if (bundle == null || !bundle.hasActiveModel() || bundle.stale() || skuForecasts == null || skuForecasts.isEmpty()) {
             return null;
         }
         if (leadTimeDays <= 0) {
-            return 0;
+            return 0.0;
         }
         LocalDate endDate = startDate.plusDays(leadTimeDays - 1L);
         int matchedDays = 0;
-        int sum = 0;
+        double sum = 0.0;
         for (DemandForecast df : skuForecasts) {
             LocalDate d = df.getForecastDate();
             if (d == null || d.isBefore(startDate) || d.isAfter(endDate)) {
                 continue;
             }
             matchedDays++;
-            sum += Math.max(0, df.getPredictedQuantity() != null ? df.getPredictedQuantity() : 0);
+            double qty = df.getPredictedQuantity() != null ? df.getPredictedQuantity().doubleValue() : 0.0;
+            sum += Math.max(0.0, qty);
         }
         return matchedDays >= leadTimeDays ? sum : null;
     }
@@ -1529,7 +1530,7 @@ public class InventoryAdvisorService {
         double totalPredicted = 0.0;
         int count = 0;
         for (DemandForecast df : skuForecasts) {
-            double dayQty = Math.max(0, df.getPredictedQuantity() != null ? df.getPredictedQuantity() : 0);
+            double dayQty = Math.max(0.0, df.getPredictedQuantity() != null ? df.getPredictedQuantity().doubleValue() : 0.0);
             totalPredicted += dayQty;
             count++;
             if (dayQty > 0.0 && remaining <= dayQty) {
@@ -1549,7 +1550,7 @@ public class InventoryAdvisorService {
     private static boolean hasAnyPositiveDemand(List<DemandForecast> skuForecasts) {
         if (skuForecasts == null) return false;
         for (DemandForecast df : skuForecasts) {
-            if (df.getPredictedQuantity() != null && df.getPredictedQuantity() > 0) {
+            if (df.getPredictedQuantity() != null && df.getPredictedQuantity().compareTo(BigDecimal.ZERO) > 0) {
                 return true;
             }
         }

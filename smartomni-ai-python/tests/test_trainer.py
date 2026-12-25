@@ -90,6 +90,40 @@ def test_sparse_and_all_zero_skus_do_not_crash_or_predict_negative():
         assert not math.isnan(f.predictedQuantity)
 
 
+def test_slow_moving_sku_preserves_fractional_daily_forecast():
+    """SKUs selling < 0.5 units/day must keep fractional daily predictions instead of rounding to 0."""
+    as_of = date(2026, 12, 15)
+    num_days = 120
+    start = as_of - timedelta(days=num_days - 1)
+    # SKU 1 sells 1 unit every 4 days (~0.25 units/day), SKU 2 sells 1 unit every 5 days (~0.20 units/day)
+    sales = []
+    for d_idx in range(num_days):
+        cur = start + timedelta(days=d_idx)
+        if d_idx % 4 == 0:
+            sales.append(DailySaleRecord(skuId=1, date=cur, quantity=1))
+        if d_idx % 5 == 0:
+            sales.append(DailySaleRecord(skuId=2, date=cur, quantity=1))
+
+    req = ForecastRequest(
+        tenantId=10,
+        horizonDays=14,
+        backtestDays=14,
+        asOfDate=as_of,
+        skus=[
+            SkuMetadata(skuId=1, basePrice=189000, availableStock=2, leadTimeDays=7, moq=1),
+            SkuMetadata(skuId=2, basePrice=229000, availableStock=50, leadTimeDays=7, moq=1),
+        ],
+        dailySales=sales,
+    )
+    res = train_and_forecast(req)
+
+    sku1_points = [f for f in res.forecasts if f.skuId == 1]
+    assert len(sku1_points) == 14
+    lead7_sum = sum(f.predictedQuantity for f in sku1_points[:7])
+    assert lead7_sum > 0.5, f"Expected non-zero fractional 7-day demand for ~0.25/day SKU, got {lead7_sum}"
+    assert any(0.0 < f.predictedQuantity < 1.0 for f in sku1_points[:7])
+
+
 def test_fastapi_http_contract_health_and_validation():
     client = TestClient(app)
 
