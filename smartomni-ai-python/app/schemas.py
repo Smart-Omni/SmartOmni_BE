@@ -57,7 +57,7 @@ class BacktestPoint(BaseModel):
 class SkuForecastPoint(BaseModel):
     skuId: int
     forecastDate: date
-    predictedQuantity: int
+    predictedQuantity: float
     recommendedReorderQty: int
 
 

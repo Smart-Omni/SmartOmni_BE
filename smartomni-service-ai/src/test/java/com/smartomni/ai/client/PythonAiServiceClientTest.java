@@ -56,7 +56,7 @@ class PythonAiServiceClientTest {
                     {
                       "skuId": 101,
                       "forecastDate": "2026-12-19",
-                      "predictedQuantity": 4,
+                      "predictedQuantity": 0.3525,
                       "recommendedReorderQty": 0
                     }
                   ]
@@ -106,6 +106,7 @@ class PythonAiServiceClientTest {
             assertThat(response.backtestSeries().get(0).date()).isEqualTo(LocalDate.of(2026, 12, 18));
             assertThat(response.forecasts()).hasSize(1);
             assertThat(response.forecasts().get(0).forecastDate()).isEqualTo(LocalDate.of(2026, 12, 19));
+            assertThat(response.forecasts().get(0).predictedQuantity()).isEqualByComparingTo("0.3525");
         } finally {
             server.stop(0);
         }

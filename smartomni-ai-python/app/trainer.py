@@ -172,8 +172,9 @@ def recursive_forecast(
     campaign_set = build_campaign_date_set(as_of_date, end_date, campaign_dates)
     sorted_campaigns = sorted(campaign_set)
 
-    # First pass: collect daily predictions per SKU
-    daily_preds: Dict[int, List[Tuple[date, int]]] = {sid: [] for sid in eligible_sku_ids}
+    # First pass: collect daily predictions per SKU (keep fractional expected demand so slow-moving SKUs don't round to 0)
+    daily_preds: Dict[int, List[Tuple[date, float]]] = {sid: [] for sid in eligible_sku_ids}
+    cum_expected: Dict[int, float] = {sid: 0.0 for sid in eligible_sku_ids}
 
     for step in range(1, horizon_days + 1):
         target_date = as_of_date + timedelta(days=step)
@@ -242,13 +243,15 @@ def recursive_forecast(
         raw_preds = np.clip(model.predict(X_step), 0.0, None)
 
         for sku_id, raw_val in zip(eligible_sku_ids, raw_preds):
-            qty = max(0, int(round(float(raw_val))))
-            daily_preds[sku_id].append((target_date, qty))
-            histories[sku_id].append(float(raw_val))
+            pred_val = round(max(0.0, float(raw_val)), 4)
+            daily_preds[sku_id].append((target_date, pred_val))
+            histories[sku_id].append(pred_val)
             if len(histories[sku_id]) > max_lookback:
                 histories[sku_id].pop(0)
-            if qty > 0:
+            cum_expected[sku_id] += pred_val
+            if cum_expected[sku_id] >= 1.0:
                 last_sale_gap[sku_id] = 0
+                cum_expected[sku_id] -= math.floor(cum_expected[sku_id])
             else:
                 last_sale_gap[sku_id] = min(last_sale_gap[sku_id] + 1, 365)
 
