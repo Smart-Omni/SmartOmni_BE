@@ -289,7 +289,6 @@ BEGIN
     ('demand_forecasts','sku_id','bigint',false),
     ('demand_forecasts','model_version_id','bigint',false),
     ('demand_forecasts','forecast_date','date',false),
-    ('demand_forecasts','predicted_quantity','numeric(12,4)',false),
     ('demand_forecasts','recommended_reorder_qty','integer',false),
     ('demand_forecasts','created_at','timestamp with time zone',false),
     ('sales_outlier_exclusions','updated_at','timestamp with time zone',false),
@@ -557,6 +556,20 @@ BEGIN
     AND a.attname='restock_status' AND a.attnum > 0 AND NOT a.attisdropped;
   IF FOUND AND actual_type IS DISTINCT FROM 'character varying(50)' THEN
     RAISE EXCEPTION 'Schema mismatch orders.restock_status: expected character varying(50), actual %', actual_type;
+  END IF;
+
+  -- V2 -> V42: demand_forecasts.predicted_quantity (integer before V42, numeric(12,4) from V42)
+  SELECT format_type(a.atttypid, a.atttypmod) INTO actual_type
+  FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid
+  WHERE t.relnamespace='public'::regnamespace AND t.relname='demand_forecasts'
+    AND a.attname='predicted_quantity' AND a.attnum > 0 AND NOT a.attisdropped;
+  IF NOT FOUND OR actual_type NOT IN ('integer', 'numeric(12,4)') THEN
+    RAISE EXCEPTION 'Schema mismatch demand_forecasts.predicted_quantity: expected integer or numeric(12,4), actual %', actual_type;
+  END IF;
+  IF to_regclass('public.flyway_schema_history') IS NOT NULL
+     AND EXISTS (SELECT 1 FROM flyway_schema_history WHERE version = '42' AND success = true)
+     AND actual_type IS DISTINCT FROM 'numeric(12,4)' THEN
+    RAISE EXCEPTION 'Schema mismatch demand_forecasts.predicted_quantity after V42: expected numeric(12,4), actual %', actual_type;
   END IF;
 END $$;
 -- =========================================================
