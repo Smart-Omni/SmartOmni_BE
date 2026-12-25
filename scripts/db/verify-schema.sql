@@ -502,7 +502,9 @@ END $$;
 -- Nếu cột đã tồn tại, kiểm tra kiểu dữ liệu đúng.
 -- =========================================================
 DO $$
-DECLARE actual_type text;
+DECLARE
+  actual_type text;
+  has_v42 boolean := false;
 BEGIN
   -- V13: product_marketplace_links.image_url
   SELECT format_type(a.atttypid, a.atttypmod) INTO actual_type
@@ -566,10 +568,11 @@ BEGIN
   IF NOT FOUND OR actual_type NOT IN ('integer', 'numeric(12,4)') THEN
     RAISE EXCEPTION 'Schema mismatch demand_forecasts.predicted_quantity: expected integer or numeric(12,4), actual %', actual_type;
   END IF;
-  IF to_regclass('public.flyway_schema_history') IS NOT NULL
-     AND EXISTS (SELECT 1 FROM flyway_schema_history WHERE version = '42' AND success = true)
-     AND actual_type IS DISTINCT FROM 'numeric(12,4)' THEN
-    RAISE EXCEPTION 'Schema mismatch demand_forecasts.predicted_quantity after V42: expected numeric(12,4), actual %', actual_type;
+  IF to_regclass('public.flyway_schema_history') IS NOT NULL THEN
+    EXECUTE 'SELECT EXISTS (SELECT 1 FROM flyway_schema_history WHERE version = ''42'' AND success = true)' INTO has_v42;
+    IF has_v42 AND actual_type IS DISTINCT FROM 'numeric(12,4)' THEN
+      RAISE EXCEPTION 'Schema mismatch demand_forecasts.predicted_quantity after V42: expected numeric(12,4), actual %', actual_type;
+    END IF;
   END IF;
 END $$;
 -- =========================================================
