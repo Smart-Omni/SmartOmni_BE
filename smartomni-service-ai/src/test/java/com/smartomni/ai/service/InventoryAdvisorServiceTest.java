@@ -366,7 +366,7 @@ class InventoryAdvisorServiceTest {
                     df.setSkuId(101L);
                     df.setModelVersionId(55L);
                     df.setForecastDate(start.plusDays(i));
-                    df.setPredictedQuantity(5);
+                    df.setPredictedQuantity(new BigDecimal("5.0000"));
                     return df;
                 })
                 .toList();
@@ -395,6 +395,28 @@ class InventoryAdvisorServiceTest {
         assertEquals("FALLBACK_COLD_START_SKU", coldSku.forecastSource());
         assertNull(coldSku.forecastModelVersion());
         assertTrue(coldSku.eventMultiplier() > 1.0); // fallback still uses calendar uplift
+
+        // Now verify fractional daily ML predictions (slow-moving SKU: 0.25/day over 7 days = 1.75)
+        List<DemandForecast> slowForecasts = java.util.stream.IntStream.range(0, 7)
+                .mapToObj(i -> {
+                    DemandForecast df = new DemandForecast();
+                    df.setTenantId(1L);
+                    df.setSkuId(101L);
+                    df.setModelVersionId(56L);
+                    df.setForecastDate(start.plusDays(i));
+                    df.setPredictedQuantity(new BigDecimal("0.2500"));
+                    return df;
+                })
+                .toList();
+        when(forecastService.loadActiveForecasts(eq(1L), eq(start), anyInt()))
+                .thenReturn(new ActiveForecastBundle(true, false, 56L, "hgb-slow", FIXED_CLOCK.instant(),
+                        Map.of(101L, slowForecasts)));
+        AdvisorSnapshotResponse slowRes = service.generateSnapshot(1L, 9L, new GenerateSnapshotRequest(7, true));
+        var slowSku = slowRes.products().stream().filter(p -> p.skuId().equals(101L)).findFirst().orElseThrow();
+        assertEquals("ML_ACTIVE", slowSku.forecastSource());
+        assertEquals(0.25, slowSku.effectiveVelocity());
+        assertEquals(2, slowSku.forecastLeadTimeDemand()); // ceil(1.75) = 2
+        assertEquals(80.0, slowSku.coverDays());           // 20 available / 0.25 per day = 80.0 days
 
         // Now verify stale model (>14d) falls back for every SKU
         when(forecastService.loadActiveForecasts(eq(1L), eq(start), anyInt()))

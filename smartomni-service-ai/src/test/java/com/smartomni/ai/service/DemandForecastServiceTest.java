@@ -112,8 +112,8 @@ class DemandForecastServiceTest {
                 List.of(new BacktestPoint(LocalDate.of(2026, 12, 1), new BigDecimal("40"), new BigDecimal("38"), new BigDecimal("30"))),
                 List.of(202L),
                 List.of(
-                        new SkuForecastPoint(101L, LocalDate.of(2026, 12, 16), 5, 15),
-                        new SkuForecastPoint(101L, LocalDate.of(2026, 12, 17), 6, 15)
+                        new SkuForecastPoint(101L, LocalDate.of(2026, 12, 16), new BigDecimal("5.0000"), 15),
+                        new SkuForecastPoint(101L, LocalDate.of(2026, 12, 17), new BigDecimal("6.2500"), 15)
                 )
         );
     }

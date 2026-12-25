@@ -253,6 +253,53 @@ class OrderLifecycleTest {
     }
 
     @Test
+    @DisplayName("Đồng bộ lại đơn đã tồn tại sẽ backfill sku_id cho order_items chưa map và xóa SKU_UNMAPPED")
+    void processIncomingOrder_existingOrderBackfillsUnmappedSkuIdAndClearsReconciliationReason() {
+        sampleOrder.setPlatform(Order.Platform.SHOPEE);
+        sampleOrder.setStatus(Order.OrderStatus.COMPLETED);
+        sampleOrder.setReconciliationReason(OrderService.RECONCILIATION_SKU_UNMAPPED);
+
+        OrderItem unmappedItem = new OrderItem();
+        unmappedItem.setId(3079L);
+        unmappedItem.setTenantId(TENANT_ID);
+        unmappedItem.setOrderId(ORDER_ID);
+        unmappedItem.setSkuId(null);
+        unmappedItem.setSellerSku("NMP-001-M");
+        unmappedItem.setQuantity(1);
+        unmappedItem.setUnitPrice(new BigDecimal("329000.00"));
+
+        when(orderRepository.findByTenantIdAndPlatformAndPlatformOrderId(TENANT_ID, Order.Platform.SHOPEE, PLATFORM_ORDER_ID))
+                .thenReturn(Optional.of(sampleOrder));
+        when(orderItemRepository.findByOrderIdAndTenantId(ORDER_ID, TENANT_ID))
+                .thenReturn(List.of(unmappedItem));
+
+        WebhookOrderPayload.OrderItemPayload resolvedItem = WebhookOrderPayload.OrderItemPayload.builder()
+                .skuId(1090L)
+                .sellerSku("NMP-001-M")
+                .externalSkuId("9001090")
+                .productName("Quần jean nữ Wrangler - M")
+                .quantity(1)
+                .unitPrice(new BigDecimal("329000.00"))
+                .build();
+
+        orderService.processIncomingOrder(WebhookOrderPayload.builder()
+                .tenantId(TENANT_ID)
+                .platform("SHOPEE")
+                .platformOrderId(PLATFORM_ORDER_ID)
+                .orderStatus("COMPLETED")
+                .reconciliationReason(null)
+                .items(List.of(resolvedItem))
+                .build(), Order.OrderSource.WEBHOOK);
+
+        assertEquals(1090L, unmappedItem.getSkuId());
+        assertEquals("9001090", unmappedItem.getExternalSkuId());
+        assertNull(sampleOrder.getReconciliationReason());
+        verify(orderItemRepository).save(unmappedItem);
+        verify(orderRepository).save(sampleOrder);
+        verify(inventoryServiceClient, never()).deductStock(anyLong(), anyInt());
+    }
+
+    @Test
     @DisplayName("Payload không có platformUpdateTime (Shopee) vẫn cập nhật trạng thái")
     void processIncomingOrder_withoutPlatformTimeStillUpdates() {
         sampleOrder.setPlatform(Order.Platform.SHOPEE);

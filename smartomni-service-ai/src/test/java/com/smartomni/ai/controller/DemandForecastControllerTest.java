@@ -77,7 +77,7 @@ class DemandForecastControllerTest {
         DemandForecast df = new DemandForecast();
         df.setSkuId(55L);
         df.setForecastDate(LocalDate.now());
-        df.setPredictedQuantity(15);
+        df.setPredictedQuantity(new BigDecimal("15.0000"));
 
         when(service.getForecastsForSku(1L, 55L, null, null)).thenReturn(List.of(df));
 
@@ -85,7 +85,7 @@ class DemandForecastControllerTest {
 
         assertNotNull(response);
         assertEquals(1, response.getData().size());
-        assertEquals(15, response.getData().get(0).getPredictedQuantity());
+        assertEquals(new BigDecimal("15.0000"), response.getData().get(0).getPredictedQuantity());
         verify(service).getForecastsForSku(1L, 55L, null, null);
     }
 
@@ -95,7 +95,7 @@ class DemandForecastControllerTest {
         DemandForecast df = new DemandForecast();
         df.setSkuId(55L);
         df.setForecastDate(fromDate);
-        df.setPredictedQuantity(25);
+        df.setPredictedQuantity(new BigDecimal("25.5000"));
 
         when(service.getForecastsForSku(1L, 55L, fromDate, 7)).thenReturn(List.of(df));
 

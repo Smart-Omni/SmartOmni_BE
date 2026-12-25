@@ -40,7 +40,7 @@ public record ForecastTrainResponse(
     public record SkuForecastPoint(
             Long skuId,
             LocalDate forecastDate,
-            Integer predictedQuantity,
+            BigDecimal predictedQuantity,
             Integer recommendedReorderQty
     ) {}
 }

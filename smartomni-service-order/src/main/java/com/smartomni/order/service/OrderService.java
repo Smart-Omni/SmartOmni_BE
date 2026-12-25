@@ -52,6 +52,8 @@ public class OrderService {
 
     /** Reconciliation reason for a marketplace status change that the platform's table does not allow. */
     public static final String RECONCILIATION_STATUS_CONFLICT = "STATUS_CONFLICT";
+    /** Reconciliation reason when one or more order items could not be mapped to an internal SKU. */
+    public static final String RECONCILIATION_SKU_UNMAPPED = "SKU_UNMAPPED";
     /** Every manual order id starts with this, so it can never equal a marketplace order id. */
     public static final String MANUAL_ORDER_ID_PREFIX = "MANUAL-";
 
@@ -98,6 +100,7 @@ public class OrderService {
             applyOrderMetadata(order, payload);
             applyMilestones(order, payload);
             applyTracking(order, payload);
+            backfillUnmappedOrderItems(order, payload);
 
             if (payload.getOrderStatus() != null && !payload.getOrderStatus().isBlank()) {
                 Order.OrderStatus incomingStatus = policy.mapStatus(payload.getOrderStatus());
@@ -239,6 +242,108 @@ public class OrderService {
         }
 
         return order;
+    }
+
+    /**
+     * Backfills {@code order_items.sku_id} on re-synced marketplace orders whose items were originally
+     * ingested before catalog/SKU mapping existed. Does not deduct stock again because the order already
+     * exists; clears {@link #RECONCILIATION_SKU_UNMAPPED} once all items are mapped.
+     */
+    private void backfillUnmappedOrderItems(Order order, WebhookOrderPayload payload) {
+        List<WebhookOrderPayload.OrderItemPayload> incomingItems = payload.getItems();
+        if (incomingItems == null || incomingItems.isEmpty()) {
+            return;
+        }
+        boolean hasResolvedIncomingSku = incomingItems.stream().anyMatch(i -> i.getSkuId() != null);
+        if (!hasResolvedIncomingSku) {
+            return;
+        }
+        List<OrderItem> existingItems = orderItemRepository.findByOrderIdAndTenantId(order.getId(), order.getTenantId());
+        if (existingItems == null || existingItems.isEmpty()) {
+            return;
+        }
+
+        boolean[] matchedIncoming = new boolean[incomingItems.size()];
+        int updatedCount = 0;
+
+        for (int idx = 0; idx < existingItems.size(); idx++) {
+            OrderItem existingItem = existingItems.get(idx);
+            if (existingItem.getSkuId() != null) {
+                continue;
+            }
+            int matchIdx = findMatchingIncomingItem(existingItem, idx, existingItems.size(), incomingItems, matchedIncoming);
+            if (matchIdx < 0) {
+                continue;
+            }
+            WebhookOrderPayload.OrderItemPayload matched = incomingItems.get(matchIdx);
+            if (matched.getSkuId() == null) {
+                continue;
+            }
+            matchedIncoming[matchIdx] = true;
+            existingItem.setSkuId(matched.getSkuId());
+            if ((existingItem.getExternalSkuId() == null || existingItem.getExternalSkuId().isBlank())
+                    && matched.getExternalSkuId() != null && !matched.getExternalSkuId().isBlank()) {
+                existingItem.setExternalSkuId(matched.getExternalSkuId());
+            }
+            if ((existingItem.getSellerSku() == null || existingItem.getSellerSku().isBlank())
+                    && matched.getSellerSku() != null && !matched.getSellerSku().isBlank()) {
+                existingItem.setSellerSku(matched.getSellerSku());
+            }
+            if ((existingItem.getProductName() == null || existingItem.getProductName().isBlank())
+                    && matched.getProductName() != null && !matched.getProductName().isBlank()) {
+                existingItem.setProductName(matched.getProductName());
+            }
+            orderItemRepository.save(existingItem);
+            updatedCount++;
+        }
+
+        boolean allMapped = existingItems.stream().allMatch(i -> i.getSkuId() != null);
+        if (allMapped
+                && RECONCILIATION_SKU_UNMAPPED.equals(order.getReconciliationReason())
+                && payload.getReconciliationReason() == null) {
+            order.setReconciliationReason(null);
+            orderRepository.save(order);
+        }
+        if (updatedCount > 0) {
+            log.info("Backfilled sku_id for {} order_items on existing order {} (tenant={})",
+                    updatedCount, order.getPlatformOrderId(), order.getTenantId());
+        }
+    }
+
+    private static int findMatchingIncomingItem(OrderItem existingItem,
+                                                int existingIndex,
+                                                int existingSize,
+                                                List<WebhookOrderPayload.OrderItemPayload> incomingItems,
+                                                boolean[] matchedIncoming) {
+        if (existingItem.getExternalSkuId() != null && !existingItem.getExternalSkuId().isBlank()) {
+            for (int i = 0; i < incomingItems.size(); i++) {
+                if (!matchedIncoming[i]
+                        && existingItem.getExternalSkuId().equals(incomingItems.get(i).getExternalSkuId())) {
+                    return i;
+                }
+            }
+        }
+        if (existingItem.getSellerSku() != null && !existingItem.getSellerSku().isBlank()) {
+            for (int i = 0; i < incomingItems.size(); i++) {
+                if (!matchedIncoming[i]
+                        && incomingItems.get(i).getSellerSku() != null
+                        && existingItem.getSellerSku().equalsIgnoreCase(incomingItems.get(i).getSellerSku())) {
+                    return i;
+                }
+            }
+        }
+        if (existingItem.getProductName() != null && !existingItem.getProductName().isBlank()) {
+            for (int i = 0; i < incomingItems.size(); i++) {
+                if (!matchedIncoming[i]
+                        && existingItem.getProductName().equals(incomingItems.get(i).getProductName())) {
+                    return i;
+                }
+            }
+        }
+        if (existingSize == incomingItems.size() && existingIndex < incomingItems.size() && !matchedIncoming[existingIndex]) {
+            return existingIndex;
+        }
+        return -1;
     }
 
     private static void applyOrderMetadata(Order order, WebhookOrderPayload payload) {
